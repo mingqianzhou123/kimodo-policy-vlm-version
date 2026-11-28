@@ -1340,6 +1340,8 @@ v2 里不合法的回复是三种：掌心和手指同向（每个回合 6–16 
 
 运行文件夹 `exp3eval-pp_box-gemini-e1gem-g<组>r<重复>`。
 
+**备份**：30 个运行文件夹里所有非视频文件（含每次调用的图）、启动日志和回合清单（`exp3eval-pp_box-episodes-sub30.json`），打包在 `/mnt/cfs/d5bvk6/exp3-vlm-gemini-eval-runs-20261129.tgz`：1787 个文件，521,173,651 字节，清单逐行一致。跑完查过 Gemini 和 GPT 的全部运行日志（含移走的 17 个），没有形似密钥或认证头的字符串。
+
 #### GPT（gpt-6.2-astra）：中途停下（OpenAI 账户额度用完）
 
 - 06:08 前后，OpenAI 接口开始对每次调用返回 429“You have no credits remaining”。按已有规则重发 4 次后仍不通，这些回合以“连不上”结束。我看到花费不再增长后查到原因，立刻停掉了 GPT 这一批；停掉以后没有再发出调用。
