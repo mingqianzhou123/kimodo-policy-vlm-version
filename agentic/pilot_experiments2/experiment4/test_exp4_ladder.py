@@ -187,10 +187,14 @@ def test_step_0_is_the_model_alone():
     assert not any('ladder' in r or r.get('budget_exempt') for r in records)
 
 
+def on_table(position):
+    return np.linalg.norm(np.subtract(position[:2], OBS0['objects'][0]['position'][:2])) < .3
+
+
 def model_hands_only(o, n):
     """At step 2+: close when the open hands are at the box, open when it is over the board, else done."""
     box = next(x for x in o['objects'] if x['name'] == 'box')
-    if not closed(o) and box['position'][2] < .8:
+    if not closed(o) and on_table(box['position']):
         return {'type': 'hand', 'left': 'close', 'right': 'close'}
     if closed(o):
         return {'type': 'hand', 'left': 'open', 'right': 'open'}
@@ -242,7 +246,7 @@ def test_step_1_model_grasps_reference_carries():
         yaw = np.radians(o['robot']['heading_deg'])
         left = np.array([-np.sin(yaw), np.cos(yaw), 0.])
         lifted = box[2] > box0[2]+.05
-        if not closed(o) and not lifted and box[2] < .8:
+        if not closed(o) and not lifted and on_table(box):
             if np.linalg.norm(np.asarray(o['robot']['wrists']['left']['position'])-box) > .2:
                 return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
                     'left': {'position': (box+.15*left).tolist()}, 'right': {'position': (box-.15*left).tolist()}}}
