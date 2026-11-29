@@ -33,6 +33,24 @@ def observation_text(observation):
     return json.dumps(rounded(observation), separators=(', ', ': '))
 
 
+def load_config(path):
+    """A command-loop configuration (JSON). With ``"extends": "<path relative to this file>"`` it starts from that
+    configuration: each top-level dict (``commanders``, ``tasks``, ...) is the base's updated with this file's entries,
+    other keys are replaced. A commander's ``file`` / ``page`` resolve next to the file that defines it, recorded as
+    ``_dir`` in its spec."""
+    path = Path(path).resolve()
+    config = json.loads(path.read_text())
+    for spec in config.get('commanders', {}).values():
+        spec.setdefault('_dir', str(path.parent))
+    base = config.pop('extends', None)
+    if base is None:
+        return config
+    merged = load_config(path.parent/base)
+    for key, value in config.items():
+        merged[key] = {**merged[key], **value} if isinstance(value, dict) and isinstance(merged.get(key), dict) else value
+    return merged
+
+
 def load_prompt(page):
     text = Path(page).read_text()
     match = re.search(r'^```prompt\n(.*?)^```', text, flags=re.S | re.M)

@@ -1,0 +1,288 @@
+"""Experiment 4's ladder, offline: a toy world carries commands out kinematically (no simulator, no model)."""
+import copy
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from kimodo_vla.agent.commander import ScriptedCommander, load_config
+
+HERE = Path(__file__).resolve().parent
+CONFIG = HERE/'exp4_harness.json'
+# The first observation of the reference's official episode g0r00 (ev2heft), rounded; the scene as Arena placed it.
+OBS0 = {
+    "task": "Pick up the box from the table and put it on the shelf.", "time_s": 0.6,
+    "budget": {"commands_left": 40, "time_left_s": None},
+    "robot": {"pelvis": [-1.5897, -4.9888, 0.7786], "heading_deg": -0.4467, "torso_pitch_deg": 2.14,
+              "wrists": {"left": {"position": [-1.5146, -4.7004, 0.7361], "palm": [-0.0203, -0.9334, -0.3583],
+                                  "fingers": [0.3309, 0.3319, -0.8834]},
+                         "right": {"position": [-1.5176, -5.2738, 0.7395], "palm": [-0.0060, 0.9260, -0.3776],
+                                   "fingers": [0.3453, -0.3524, -0.8698]}},
+              "hands": {"left": "open", "right": "open"}},
+    "objects": [
+        {"name": "box", "kind": "object", "position": [-0.4156, -5.6065, 0.8496], "yaw_deg": 22.878,
+         "quat_wxyz": [0.98014, 0.00093, 0.00025, 0.19833], "size": [0.21, 0.21, 0.21]},
+        {"name": "table", "kind": "region", "min": [-0.6412, -6.2369, 0.0], "max": [0.1208, -3.7632, 0.7455], "top_z": 0.7455},
+        {"name": "shelf", "kind": "region", "min": [-3.4285, -3.6399, -0.011], "max": [-1.3726, -2.7031, 2.1763],
+         "oriented": {"center": [-2.4006, -3.2265, 1.14], "yaw_deg": -6.6276, "size": [1.8392, 0.6148, 2.0726]}},
+        {"name": "shelf_target_layer", "kind": "region", "min": [-3.4285, -3.6399, 0.6477], "max": [-1.3726, -2.7031, 0.6477],
+         "oriented": {"center": [-2.4006, -3.2264, 1.135], "yaw_deg": -6.6276, "size": [1.8024, 0.6086, 2.0517]},
+         "clear_height_m": 0.4546}],
+    "last_command": None, "recent_commands": []}
+
+
+def rot(deg):
+    r = np.radians(deg)
+    return np.array([[np.cos(r), -np.sin(r), 0.], [np.sin(r), np.cos(r), 0.], [0., 0., 1.]])
+
+
+class World:
+    """Commands happen exactly; closing both hands with both wrists within 0.2 m of the box centre holds it (it moves
+    with the wrists' midpoint), opening drops it onto the target board if it is over the board."""
+
+    def __init__(self):
+        self.obs = copy.deepcopy(OBS0)
+        self.holding = False
+        self.history = []
+
+    def box(self):
+        return next(o for o in self.obs['objects'] if o['name'] == 'box')
+
+    def wrists(self):
+        return {s: np.asarray(self.obs['robot']['wrists'][s]['position'], float) for s in ('left', 'right')}
+
+    def move_body(self, turn_deg, shift):
+        r = self.obs['robot']
+        pelvis = np.asarray(r['pelvis'], float)
+        R = rot(turn_deg)
+        moved = lambda p: (pelvis+R@(np.asarray(p, float)-pelvis)+shift).tolist()
+        for s in ('left', 'right'):
+            r['wrists'][s]['position'] = moved(r['wrists'][s]['position'])
+        if self.holding:
+            self.box()['position'] = moved(self.box()['position'])
+        r['pelvis'] = (pelvis+shift).tolist()
+        r['heading_deg'] = (r['heading_deg']+turn_deg+180.) % 360.-180.
+
+    def apply(self, command):
+        r, kind = self.obs['robot'], command['type']
+        self.history.append(command)
+        if kind == 'walk':
+            yaw = np.radians(r['heading_deg'])
+            f, l = command['forward_m'], command['left_m']
+            self.move_body(0., np.array([np.cos(yaw)*f-np.sin(yaw)*l, np.sin(yaw)*f+np.cos(yaw)*l, 0.]))
+        elif kind == 'turn':
+            self.move_body(command['left_deg'], np.zeros(3))
+        elif kind == 'hand_pose':
+            before = np.mean(list(self.wrists().values()), axis=0)
+            for s, t in command['hands'].items():
+                r['wrists'][s]['position'] = list(t['position'])
+            if self.holding:
+                delta = np.mean(list(self.wrists().values()), axis=0)-before
+                self.box()['position'] = (np.asarray(self.box()['position'])+delta).tolist()
+        elif kind == 'hand':
+            for s in ('left', 'right'):
+                if s in command:
+                    r['hands'][s] = 'closed' if command[s] == 'close' else 'open'
+            closed = all(r['hands'][s] == 'closed' for s in ('left', 'right'))
+            if closed and not self.holding:
+                w = self.wrists()
+                self.holding = all(np.linalg.norm(w[s]-np.asarray(self.box()['position'])) < .2 for s in w)
+            elif not closed and self.holding:
+                self.holding = False
+                layer = next(o for o in self.obs['objects'] if o['name'] == 'shelf_target_layer')
+                p = self.box()['position']
+                if all(layer['min'][i] <= p[i] <= layer['max'][i] for i in (0, 1)) and p[2] > layer['max'][2]:
+                    p[2] = layer['max'][2]+.105
+        self.obs['time_s'] += 1.
+
+
+def run(commander, world, limit=300):
+    """The loop's part: ask, carry out (or not), report the last command. Returns every record."""
+    records, error = [], None
+    for _ in range(limit):
+        record = commander.next(copy.deepcopy(world.obs), None, error)
+        records.append(record)
+        command = record['command']
+        if record['error'] is not None:
+            error = record['error']
+            continue
+        error = None
+        if command['type'] == 'done':
+            break
+        if record.get('not_executed'):
+            world.obs['last_command'] = {'command': command, 'status': 'planner_refused', 'error': record['not_executed']}
+            error = f"not executed: {record['not_executed']}"
+            continue
+        world.apply(command)
+        world.obs['last_command'] = {'command': command, 'status': 'completed'}
+    return records
+
+
+def reference():
+    config = load_config(CONFIG)
+    spec = config['commanders']['scripted_hitch_main2']
+    from exp3_scripted import TaskScript
+    limits = config['limits']
+    return ScriptedCommander(TaskScript(**{**spec['options'], 'task': 'pp_box'}), limits)
+
+
+class Model:
+    """A stand-in model: replies from a function of the observation; counts calls."""
+    needs_image = True
+
+    def __init__(self, rule):
+        self.rule, self.seen = rule, []
+
+    def next(self, observation, image=None, error=None):
+        from kimodo_vla.agent.commands import validate
+        self.seen.append((observation, error))
+        command = validate(self.rule(observation, len(self.seen)), None, observation['robot']['pelvis'])
+        return {'source': 'model', 'raw': command, 'command': command, 'error': None}
+
+
+def ladder(step, model=None):
+    from exp4_ladder import LadderCommander
+    return LadderCommander(step, model, reference(), .05)
+
+
+def executed(world):
+    return [c['type'] for c in world.history]
+
+
+def closed(o):
+    return all(o['robot']['hands'][s] == 'closed' for s in ('left', 'right'))
+
+
+def test_config_extends_experiment_3():
+    config = load_config(CONFIG)
+    base = json.loads((HERE.parent/'experiment3'/'exp3_harness.json').read_text())
+    assert config['budgets'] == base['budgets'] and config['limits'] == base['limits'] and config['tasks'] == base['tasks']
+    assert {k: {x: y for x, y in v.items() if x != '_dir'} for k, v in config['commanders'].items() if k in base['commanders']} \
+        == base['commanders']
+    steps = {name: spec['step'] for name, spec in config['commanders'].items() if spec['kind'] == 'ladder'}
+    assert sorted(steps.values()) == [0, 1, 2, 3, 4, 5]
+    for name, spec in config['commanders'].items():
+        if spec['kind'] == 'ladder':
+            assert spec['vlm'] == 'qwen38_27b' and spec['reference'] == 'scripted_hitch_main2'
+            assert spec['planner'].get('wrist_feedback', False) == (spec['step'] in (3, 4))
+            assert bool(spec.get('attach_box')) == (spec['step'] == 4)
+
+
+def test_step_5_is_the_reference_alone():
+    plain, alone = World(), World()
+    a = run(reference(), plain)
+    b = run(ladder(5), alone)
+    assert [r['command'] for r in a] == [r['command'] for r in b]
+    assert not any(r.get('budget_exempt') for r in b)        # exactly experiment 3's scripted commander
+    assert alone.box()['position'][2] == pytest.approx(.6477+.105)    # placed in the toy world
+
+
+def test_step_0_is_the_model_alone():
+    model = Model(lambda o, n: {'type': 'walk', 'forward_m': .5, 'left_m': 0.} if n < 3 else {'type': 'done'})
+    world = World()
+    records = run(ladder(0, model), world)
+    assert executed(world) == ['walk', 'walk'] and records[-1]['command']['type'] == 'done'
+    assert model.seen[0][0]['task'] == OBS0['task']            # no note at step 0
+    assert not any('ladder' in r or r.get('budget_exempt') for r in records)
+
+
+def model_hands_only(o, n):
+    """At step 2+: close when the open hands are at the box, open when it is over the board, else done."""
+    box = next(x for x in o['objects'] if x['name'] == 'box')
+    if not closed(o) and box['position'][2] < .8:
+        return {'type': 'hand', 'left': 'close', 'right': 'close'}
+    if closed(o):
+        return {'type': 'hand', 'left': 'open', 'right': 'open'}
+    return {'type': 'done'}
+
+
+def test_step_2_reference_moves_model_opens_and_closes():
+    plain = World()
+    run(reference(), plain)
+    model, world = Model(model_hands_only), World()
+    records = run(ladder(2, model), world)
+    # the executed commands are the reference's own, up to the step back; the model then ends
+    assert executed(world) == executed(plain)[:len(executed(world))] and len(executed(world)) == len(executed(plain))-2
+    assert world.box()['position'][2] == pytest.approx(.6477+.105)
+    by = [(r['ladder']['source'], r['command']['type']) for r in records]
+    assert [c for s, c in by if s == 'model'] == ['hand', 'hand', 'done']
+    assert all(r.get('budget_exempt') for r in records if r['ladder']['source'] == 'reference')
+    assert not any(r.get('budget_exempt') for r in records if r['ladder']['source'] == 'model')
+    assert 'hand_pose commands are not executed' in model.seen[0][0]['task']
+    # the model is asked first with the open hands beside the box (after via, over, pre)
+    first = [i for i, r in enumerate(records) if r['ladder']['source'] == 'model'][0]
+    assert [r['command']['type'] for r in records[:first]][-3:] == ['hand_pose']*3
+
+
+def test_step_2_does_not_execute_what_the_model_no_longer_owns():
+    calls = {'n': 0}
+
+    def rule(o, n):
+        if n <= 2:
+            return {'type': 'walk', 'forward_m': .2, 'left_m': 0.}
+        if n == 3:
+            return {'type': 'hand_pose', 'hands': {'left': {'position': [0, 0, 1]}}, 'duration_s': 1.}
+        return model_hands_only(o, n)
+    model, world = Model(rule), World()
+    records = run(ladder(2, model), world)
+    blocked = [r for r in records if r.get('not_executed')]
+    assert [r['command']['type'] for r in blocked] == ['walk', 'walk', 'hand_pose']
+    assert model.seen[1][1].startswith('not executed:')         # the reason goes back to the model
+    assert world.box()['position'][2] == pytest.approx(.6477+.105)
+
+
+def test_step_1_model_grasps_reference_carries():
+    plain = World()
+    run(reference(), plain)
+    box0 = np.asarray(OBS0['objects'][0]['position'])
+
+    def rule(o, n):
+        box = np.asarray(next(x for x in o['objects'] if x['name'] == 'box')['position'])
+        yaw = np.radians(o['robot']['heading_deg'])
+        left = np.array([-np.sin(yaw), np.cos(yaw), 0.])
+        lifted = box[2] > box0[2]+.05
+        if not closed(o) and not lifted and box[2] < .8:
+            if np.linalg.norm(np.asarray(o['robot']['wrists']['left']['position'])-box) > .2:
+                return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
+                    'left': {'position': (box+.15*left).tolist()}, 'right': {'position': (box-.15*left).tolist()}}}
+            return {'type': 'hand', 'left': 'close', 'right': 'close'}
+        if closed(o) and box[2] < box0[2]+.05:
+            w = o['robot']['wrists']
+            return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
+                s: {'position': (np.asarray(w[s]['position'])+[0, 0, .15]).tolist()} for s in ('left', 'right')}}
+        if closed(o):     # over the board after the reference carried it in: down onto it, open
+            if box[2] > .6477+.105+.01:
+                w = o['robot']['wrists']
+                dz = .6477+.105-box[2]
+                return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
+                    s: {'position': (np.asarray(w[s]['position'])+[0, 0, dz]).tolist()} for s in ('left', 'right')}}
+            return {'type': 'hand', 'left': 'open', 'right': 'open'}
+        w = o['robot']['wrists']
+        if o['last_command']['command']['type'] == 'hand':      # opened: hands out along their line
+            out = np.asarray(w['left']['position'])-np.asarray(w['right']['position'])
+            out = .12*out/np.linalg.norm(out)
+            return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
+                'left': {'position': (np.asarray(w['left']['position'])+out).tolist()},
+                'right': {'position': (np.asarray(w['right']['position'])-out).tolist()}}}
+        return {'type': 'done'}
+    model, world = Model(rule), World()
+    records = run(ladder(1, model), world)
+    sources = [(r['ladder']['source'], r['command']['type']) for r in records]
+    # reference: the approach walks; model: reach, close, lift; reference: tuck, walk back, carry, insert, walk in;
+    # model: set down, open, hands out; reference: step back; model: done
+    approach = executed(plain)[:executed(plain).index('hand_pose')]
+    assert sources[:len(approach)] == [('reference', c) for c in approach]
+    assert world.box()['position'][2] == pytest.approx(.6477+.105)
+    assert sources[-2:] == [('reference', 'walk'), ('model', 'done')]
+    assert not any(r.get('not_executed') for r in records)
+    model_types = [c for s, c in sources if s == 'model']
+    assert model_types[:3] == ['hand_pose', 'hand', 'hand_pose']
+    assert 'walk, turn, pelvis_height and torso_pitch commands are not executed' in model.seen[0][0]['task']
+
+
+def test_step_1_blocks_a_walk():
+    model = Model(lambda o, n: {'type': 'walk', 'forward_m': .3, 'left_m': 0.} if n == 1 else {'type': 'done'})
+    world = World()
+    records = run(ladder(1, model), world)
+    assert [r.get('not_executed') is not None for r in records if r['ladder']['source'] == 'model'] == [True, False]

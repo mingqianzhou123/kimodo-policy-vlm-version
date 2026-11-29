@@ -41,6 +41,23 @@ def sha(p):
         return hashlib.file_digest(f,'sha256').hexdigest()
 
 
+def command_attach(a):
+    """Experiment 4's step 4: a commander whose spec has ``attach_box`` makes the simulator fix the box to the hands
+    while both are closed with the wrists in the box's graspable region (agentic/arena/command_loop.py). The region is
+    the five-link judge's link-2 position ranges, read from the thresholds file the spec names."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0,str(REPO))
+    from kimodo_vla.agent.commander import load_config
+    spec=load_config(a.command_loop)['commanders'][a.commander].get('attach_box')
+    if not spec:
+        return None
+    if a.task!='pp_box':raise ValueError('attach_box is for P&PBox only')
+    path=Path(load_config(a.command_loop)['commanders'][a.commander]['_dir'])/spec['thresholds']
+    t=json.loads(path.read_text())
+    value=lambda k:t[k]['value'] if isinstance(t[k],dict) else t[k]
+    return {k:value(k) for k in ('grasp_face_gap_m','grasp_forward_m','grasp_height_m','box_size_m')}
+
+
 def parse_args(argv=None):
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--run-id',required=True)
@@ -299,6 +316,8 @@ def main():
     if heft:env.update(KVLA_TRACKER='heft',KVLA_HEFT_CHECKPOINT=str(heft))
     if a.grasp_loop:env['GRASP_LOOP']='1'
     if a.command_loop:env.update(COMMAND_LOOP='1',COMMAND_TASK=a.task)
+    attach=command_attach(a) if a.command_loop else None
+    if attach:env['COMMAND_ATTACH']=json.dumps(attach)
     if a.carry_goal:env['KVLA_GRASP_KEEP_RUNNING']='1'   # success no longer ends the episode
     if hammer:env['GRASP_TASK']='hammer'
     if a.start_at_stance:
@@ -445,7 +464,7 @@ def main():
         target_source='commander',command_loop=str(a.command_loop.resolve()),command_loop_sha256=sha(a.command_loop),
         commander=a.commander,condition=a.condition,tracker=a.tracker,layout_id=a.seed,episode_seed=episode_seed,repeat_idx=a.repeat_idx,
         max_steps=a.steps,
-        vlm_model=str(a.vlm_model) if a.vlm_model else None)
+        vlm_model=str(a.vlm_model) if a.vlm_model else None,attach_box=attach)
     record['arena_sha256']={f:sha(arena/f) for f in (
         'action_provider/action_provider_sonic.py','action_provider/vla_robot_current_local_runtime_v3.py',
         'tasks/common_test_config/base_test/pp_box_sonic_test.yaml')+((TASKS[a.task][1],) if a.task!='pp_box' else ())}

@@ -19,6 +19,13 @@ it translates. HITCH runs in its own environment (``hitch_server.py``), started 
   hand_pose   wrist targets, turned into HITCH palm waypoints by the helper (its hand's palm offset)
   hand        the hand bits change; the body holds the reference it is on
 
+``wrist_feedback`` (off by default; experiment 4's step 3, the true-pose closed loop): after a hand_pose command
+carried out with both hands open, a wrist measured more than ``wrist_tolerance_m`` / ``wrist_tolerance_deg`` off its
+target (the five-link judge's link-3 thresholds) is planned again, aimed ``wrist_feedback_gain`` times its error
+beyond the target (at most ``wrist_feedback_max_m`` from it), for ``wrist_feedback_s``, at most ``move_corrections``
+times, as walks are walked off again. The command's target stays the commanded one. With a hand closed the wrist
+targets press on what the hands hold (the grip's squeeze), so the error is contact, not arrival: no correction.
+
 A plan HITCH refuses or whose checks fail raises ``ValueError``: the loop logs the command as refused by the planner
 and asks the commander again. ``KimodoPlanner`` is unchanged; the planner is chosen by name (``make_planner``).
 """
@@ -53,10 +60,12 @@ WALK_HEIGHT = .76          # a start above it walks after lowering the pelvis to
 CHUNK = 25
 
 SETTINGS = {k: KIMODO_SETTINGS[k] for k in ('hand_toggle_s', 'walk_tolerance_m', 'turn_tolerance_deg', 'move_corrections',
-                                             'tracker', 'avoid_rules')}
+                                             'tracker', 'avoid_rules', 'wrist_feedback', 'wrist_feedback_gain',
+                                             'wrist_feedback_max_m', 'wrist_feedback_s')}
 SETTINGS.update(hitch_python=None, hand='dex3', walk_palms=[.10, .30, .95],
                 reach_lean_deg=[10, 20],      # a refused reach is retried with this torso lean (HITCH plans both together)
-                slower_when_carrying=True)    # walks with a hand closed at HITCH's slower timing
+                slower_when_carrying=True,    # walks with a hand closed at HITCH's slower timing
+                wrist_tolerance_m=.05, wrist_tolerance_deg=20.)   # wrist_feedback: the judge's wrist_arrival_m / _deg
 
 
 def wrap_deg(angle):
@@ -142,6 +151,7 @@ class KinematicPlanner(Planner):
         kind = command['type']
         now = body_state(obs, self.fk)
         self.move, self.corrections, self.last_off = None, 0, None
+        self.reach = None
         target, plan = {}, {}
         if kind in ('walk', 'turn'):
             yaw = np.radians(now['yaw_deg'])
@@ -172,6 +182,9 @@ class KinematicPlanner(Planner):
                 goals[side] = {'position': np.asarray(t['position'], float).tolist(), 'rotation': np.asarray(rotation).tolist()}
                 wrists[side] = {**goals[side], 'duration_s': float(command['duration_s'])}
             target = {'wrists': goals}
+            if self.settings['wrist_feedback'] and not np.any(self.hands >= .5):
+                self.reach = {'goals': goals, 'aims': {side: np.asarray(g['position'], float) for side, g in goals.items()},
+                              'index': context.get('index')}
             try:
                 try:
                     plan = self.plan_request(obs, {}, wrists)
@@ -213,6 +226,10 @@ class KinematicPlanner(Planner):
         if self.queue is not None and len(self.queue):
             rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
             return rows
+        if self.reach is not None and self.corrections < self.settings['move_corrections']:
+            rows = self.correct_wrists(obs)
+            if rows is not None:
+                return rows
         if self.move is not None and self.corrections < self.settings['move_corrections']:
             off = float(np.linalg.norm(np.subtract(obs['root_pos'][:2], self.move['root_xy'])))
             turn = abs(wrap_deg(yaw_deg(rotation_wxyz(obs['root_quat']))-self.move['yaw_deg']))
@@ -229,6 +246,50 @@ class KinematicPlanner(Planner):
                 rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
                 return rows
         return None
+
+    def correct_wrists(self, obs):
+        """wrist_feedback: plan the reach again with each wrist that is off aimed beyond its target; None when both
+        arrived (or the planner refuses the corrected reach)."""
+        from kimodo_vla.oracle.geometry import angle_deg
+        off = {}
+        for i, side in enumerate(SIDES):
+            if side not in self.reach['goals']:
+                continue
+            goal = self.reach['goals'][side]
+            position, rotation = np.asarray(obs['wrist_pos'][i], float), np.asarray(obs['wrist_rot'][i], float)
+            error = np.asarray(goal['position'], float)-position
+            degrees = angle_deg(rotation, np.asarray(goal['rotation'], float))
+            if np.linalg.norm(error) > self.settings['wrist_tolerance_m'] or degrees > self.settings['wrist_tolerance_deg']:
+                off[side] = (error, float(degrees))
+        record = {'command': self.reach['index'], 'time': obs['time'], 'correction': self.corrections+1,
+                  'error_m': {s: float(np.linalg.norm(e)) for s, (e, _) in off.items()}, 'error_deg': {s: d for s, (_, d) in off.items()}}
+        if not off:
+            self.reach = None
+            return None
+        wrists = {}
+        for side, goal in self.reach['goals'].items():
+            aim = self.reach['aims'][side]
+            if side in off:
+                aim = aim+self.settings['wrist_feedback_gain']*off[side][0]
+                beyond = aim-np.asarray(goal['position'], float)
+                if np.linalg.norm(beyond) > self.settings['wrist_feedback_max_m']:
+                    aim = np.asarray(goal['position'], float)+beyond*self.settings['wrist_feedback_max_m']/np.linalg.norm(beyond)
+                self.reach['aims'][side] = aim
+            wrists[side] = {'position': aim.tolist(), 'rotation': goal['rotation'], 'duration_s': float(self.settings['wrist_feedback_s'])}
+        self.corrections += 1
+        record['aims'] = {s: w['position'] for s, w in wrists.items()}
+        try:
+            plan = self.plan_request(obs, {}, wrists)
+        except ValueError as refused:
+            record['refused'] = str(refused)[:300]
+            plan = None
+        with (self.run/'wrist-feedback.jsonl').open('a') as f:
+            f.write(json.dumps(record)+'\n')
+        if plan is None:
+            self.reach = None
+            return None
+        rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
+        return rows
 
     def hold(self, obs, count):
         return hold_rows(obs, self.heading, count, self.hands)

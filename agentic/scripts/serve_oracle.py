@@ -94,20 +94,30 @@ elif a.vlm_model:
 policy = None
 if a.command_loop:
     import json
-    from kimodo_vla.agent.commander import ScriptedCommander, VLMCommander, load_prompt
+    from kimodo_vla.agent.commander import ScriptedCommander, VLMCommander, load_config, load_prompt
     from kimodo_vla.agent.loop import CommandLoopPolicy
     config_path = Path(a.command_loop).resolve()
-    config = json.loads(config_path.read_text())
+    config = load_config(config_path)   # with 'extends', a configuration built on another one (experiment 4 on 3)
     spec, task = config['commanders'][a.commander], config['tasks'][a.command_task]
-    # A commander may narrow the command limits (the VLM commanders: to what the kinematic planner carries out).
-    limits = {**config.get('limits', {}), **spec.get('limits', {})}
-    if spec['kind'] == 'scripted':
-        commander = ScriptedCommander.from_file(config_path.with_name(spec['file']), spec['name'],
-                                                {**spec.get('options', {}), 'task': a.command_task}, limits)
-    else:
+
+    def make_commander(spec):
+        here = Path(spec['_dir'])
+        # A commander may narrow the command limits (the VLM commanders: to what the kinematic planner carries out).
+        limits = {**config.get('limits', {}), **spec.get('limits', {})}
+        if spec['kind'] == 'scripted':
+            return ScriptedCommander.from_file(here/spec['file'], spec['name'],
+                                               {**spec.get('options', {}), 'task': a.command_task}, limits)
+        if spec['kind'] == 'ladder':
+            # experiment 4: a module that combines a VLM commander and the scripted reference, both named in the spec
+            import importlib.util
+            module_spec = importlib.util.spec_from_file_location(f'ladder_{Path(spec["file"]).stem}', here/spec['file'])
+            module = importlib.util.module_from_spec(module_spec)
+            module_spec.loader.exec_module(module)
+            return module.make_commander(spec, config, make_commander, a.command_task)
         from kimodo_vla.vlm.backends import API_BACKENDS, QwenBackend
         backend = QwenBackend(Path(a.vlm_model)) if spec['backend'] == 'qwen' else API_BACKENDS[spec['backend']](spec['api'])
-        commander = VLMCommander(backend, load_prompt(config_path.with_name(spec['page'])), limits, spec.get('max_tokens', 256))
+        return VLMCommander(backend, load_prompt(here/spec['page']), limits, spec.get('max_tokens', 256))
+    commander = make_commander(spec)
     # A commander may override planner settings (e.g. the wrist feedback of the first batch's grasp).
     config = {**config, 'planner': {**config.get('planner', {}), **spec.get('planner', {}), 'tracker': a.tracker}}
     policy = CommandLoopPolicy(a.checkpoint, a.text_cache, a.run, config=config, task_text=task['task_text'],
