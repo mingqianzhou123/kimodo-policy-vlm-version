@@ -366,3 +366,13 @@ def test_wrist_feedback_replans_an_open_hand_reach_only(tmp_path):
     assert [r['correction'] for r in rows] == [1, 2] and rows[0]['command'] == 7
     off = [np.linalg.norm(np.subtract(r['aims']['left'], target)) for r in rows]
     assert off[0] == pytest.approx(.07, abs=1e-6) and off[1] == pytest.approx(.12, abs=1e-6)   # 0.7 x 0.10, capped at 0.12
+
+
+def test_statistics():
+    from exp4_analysis import mcnemar_exact, wilson
+    lo, hi = wilson(57, 60)
+    assert (round(100*lo), round(100*hi)) == (86, 98)               # experiment 3's 57/60 interval
+    assert wilson(0, 60)[1] == pytest.approx(.0602, abs=5e-4)       # 0%-6.0%
+    assert mcnemar_exact(0, 0) == 1. and mcnemar_exact(5, 5) == 1.
+    assert mcnemar_exact(10, 0) == pytest.approx(2/1024)
+    assert mcnemar_exact(0, 10) == mcnemar_exact(10, 0)
