@@ -1,13 +1,16 @@
-"""Experiment 4's tables: every step of the ladder on the same 60 official episodes, judged with experiment 3's frozen
-judge (nothing is written into the run folders).
+"""Experiment 4's tables, judged with experiment 3's frozen judge (nothing is written into the run folders). Steps 0, 1
+and 5 have the 60 official episodes, steps 2-4 the fixed 30 of them (repeats 0-9; the user's decision of 2026-11-29).
+Every comparison between steps is made on the episodes all steps share (the fixed 30); the steps with 60 are also shown
+on their 60.
 
     python agentic/pilot_experiments2/experiment4/exp4_analysis.py --step 1 'exp4eval-pp_box-ladder1_q27-f1-*' \\
         --step 2 'exp4eval-pp_box-ladder2_q27-f2-*' ... --out <json outside the repository>
 
 Steps 0 and 5 default to experiment 3's runs (27B formal run e1q27, the reference policy's second measurement
-ev2heft). Prints markdown: success with 95% Wilson intervals and Arena's flag, adjacent differences with the two-sided
-exact McNemar test (both discordant counts), the five-link distribution per step, the fixed-30 subset (repeats 0-9),
-the model's usage per step and one row per episode.
+ev2heft). Prints markdown: on the shared episodes success with 95% Wilson intervals and Arena's flag, adjacent
+differences with the two-sided exact McNemar test (both discordant counts) and the discordant counts it takes to reach
+p < 0.01 and p < 0.05, the five-link distribution and the model's usage per step; then the same success and link tables
+for the steps that have all 60; then one row per episode.
 """
 import argparse
 from collections import Counter
@@ -93,16 +96,20 @@ def pct(k, n):
     return f'{k}/{n}（{100*k/n:.1f}%，{100*lo:.1f}%–{100*hi:.1f}%）'
 
 
-def tables(steps, subset=None):
-    keys = sorted(set.intersection(*(set(v) for v in steps.values())))
-    if subset is not None:
-        keys = [k for k in keys if int(k[-2:]) in subset]
+def threshold(n_max, alpha):
+    """For c discordant pairs one way, the fewest b the other way with exact McNemar p < alpha (c = 0..3)."""
+    return {c: next((b for b in range(c, n_max+1) if mcnemar_exact(b, c) < alpha), None) for c in range(4)}
+
+
+def tables(steps, keys, pairs=True):
     n, out = len(keys), []
     out.append('| 台阶 | 成功（松手 5 s 后在层板上、两手已离开） | Arena 自己的判定 |')
     out.append('|---|---|---|')
     for s, v in sorted(steps.items()):
         out.append(f"| {s} | {pct(sum(v[k]['success'] for k in keys), n)} | {pct(sum(v[k]['arena_success'] for k in keys), n)} |")
     out.append('')
+    if not pairs:
+        return out
     out.append('| 相邻两级 | 成功率差 | 只在后一级成功 | 只在前一级成功 | 精确 McNemar p（双侧） |')
     out.append('|---|---|---|---|---|')
     order = sorted(steps)
@@ -112,7 +119,12 @@ def tables(steps, subset=None):
         diff = 100*(sum(steps[b][k]['success'] for k in keys)-sum(steps[a][k]['success'] for k in keys))/n
         out.append(f'| {a} → {b} | {diff:+.1f} 个百分点 | {up} | {down} | {mcnemar_exact(up, down):.3g} |')
     out.append('')
-    return out, keys
+    for alpha in (.01, .05):
+        need = threshold(n, alpha)
+        out.append(f'{n} 个配对回合上，精确 McNemar p < {alpha}：' + '，'.join(
+            f'另一方向 {c} 个时这一方向至少 {b} 个' for c, b in need.items() if b is not None) + '。')
+    out.append('')
+    return out
 
 
 def links(steps, keys):
@@ -137,13 +149,17 @@ def model_usage(steps, keys):
     return out+['']
 
 
-def per_episode(steps, keys):
+def per_episode(steps):
     order = sorted(steps)
+    keys = sorted(set.union(*(set(v) for v in steps.values())))
     out = ['| 回合 | '+' | '.join(f'台阶 {s}' for s in order)+' |', '|---'*(len(order)+1)+'|']
     for k in keys:
         cells = []
         for s in order:
-            e = steps[s][k]
+            e = steps[s].get(k)
+            if e is None:
+                cells.append('—')
+                continue
             cells.append('成功' if e['success'] else f"{e['link']}" + (f"（{e['phase']}）" if e['phase'] else '')
                          + ('，Arena 判成' if e['arena_success'] else ''))
         out.append(f'| {k} | '+' | '.join(cells)+' |')
@@ -159,11 +175,15 @@ def main():
     steps = {s: judge_all(pattern) for s, pattern in sorted(patterns.items())}
     for s, v in steps.items():
         print(f'<!-- step {s}: {len(v)} episodes from {patterns[s]} -->')
-    text, keys = tables(steps)
-    text += links(steps, keys)+model_usage(steps, keys)
-    text += ['固定 30 子集（重复 0–9）：', '']
-    sub, sub_keys = tables(steps, subset=range(10))
-    text += sub+links(steps, sub_keys)+per_episode(steps, keys)
+    keys = sorted(set.intersection(*(set(v) for v in steps.values())))
+    text = [f'各级共有的 {len(keys)} 个回合：', '']
+    text += tables(steps, keys)+links(steps, keys)+model_usage(steps, keys)
+    full = {s: v for s, v in steps.items() if len(v) > len(keys)}
+    if full:
+        all_keys = sorted(set.intersection(*(set(v) for v in full.values())))
+        text += [f"台阶 {'、'.join(map(str, sorted(full)))} 各自的 {len(all_keys)} 个回合（不做相邻比较）：", '']
+        text += tables(full, all_keys, pairs=False)+links(full, all_keys)+model_usage(full, all_keys)
+    text += per_episode(steps)
     print('\n'.join(text))
     if a.out:
         a.out.write_text(json.dumps(steps, indent=1))
