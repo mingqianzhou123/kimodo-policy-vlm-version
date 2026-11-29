@@ -348,8 +348,10 @@ class Hooks:
         root = data.root_state_w[0].detach().cpu().numpy()
         wrists = data.body_pos_w[0, self.wrist_ids].detach().cpu().numpy()
         box = self.env.scene['box'].data
-        return (root, wrists, box.root_pos_w[0].detach().cpu().numpy().astype(float),
-                box.root_quat_w[0].detach().cpu().numpy().astype(float))
+        cpu = lambda x: x[0].detach().cpu().numpy().astype(float)
+        # the centre (root_com_pos_w, as movable() reports it and the judge reads it) for the region; the link frame
+        # (root_pos_w, which the pose write sets) for the fixed offset
+        return root, wrists, cpu(box.root_com_pos_w), cpu(box.root_pos_w), cpu(box.root_quat_w)
 
     def in_grasp_region(self, wrists, box_pos, box_quat, heading_deg):
         """Each measured wrist against the judge's link-2 position ranges (kimodo_vla/agent/judge.py judge_box)."""
@@ -375,7 +377,7 @@ class Hooks:
         if self.attach_rule is None:
             return
         closed = bool(self.provider._left_hand_binary_state) and bool(self.provider._right_hand_binary_state)
-        root, wrists, box_pos, box_quat = self.attach_state()
+        root, wrists, box_centre, box_pos, box_quat = self.attach_state()
         heading = yaw_deg(root[3:7])
         yaw = rotation_wxyz(root[3:7])
         c, s_ = yaw[0, 0], yaw[1, 0]
@@ -384,11 +386,11 @@ class Hooks:
         middle = wrists.mean(axis=0)
         if self.attached is not None and not closed:
             self.attached = None
-            self.attach_log({'event': 'released', 'box_position': box_pos.tolist()})
+            self.attach_log({'event': 'released', 'box_position': box_centre.tolist()})
         if self.attached is None and closed and not self.were_closed:
-            ok, checks = self.in_grasp_region(wrists, box_pos, box_quat, heading)
+            ok, checks = self.in_grasp_region(wrists, box_centre, box_quat, heading)
             self.attach_log({'event': 'attached' if ok else 'closed outside the region', 'checks': checks,
-                             'box_position': box_pos.tolist(), 'wrists': wrists.tolist()})
+                             'box_position': box_centre.tolist(), 'wrists': wrists.tolist()})
             if ok:
                 self.attached = {'offset': turn.T@(box_pos-middle), 'rotation': turn.T@rotation_wxyz(box_quat)}
         self.were_closed = closed
