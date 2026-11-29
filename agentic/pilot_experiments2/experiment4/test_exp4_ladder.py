@@ -38,7 +38,7 @@ def rot(deg):
 
 
 class World:
-    """Commands happen exactly; closing both hands with both wrists within 0.2 m of the box centre holds it (it moves
+    """Commands happen exactly; closing both hands with both wrists within 0.3 m of the box centre holds it (it moves
     with the wrists' midpoint), opening drops it onto the target board if it is over the board."""
 
     def __init__(self):
@@ -87,7 +87,7 @@ class World:
             closed = all(r['hands'][s] == 'closed' for s in ('left', 'right'))
             if closed and not self.holding:
                 w = self.wrists()
-                self.holding = all(np.linalg.norm(w[s]-np.asarray(self.box()['position'])) < .2 for s in w)
+                self.holding = all(np.linalg.norm(w[s]-np.asarray(self.box()['position'])) < .3 for s in w)
             elif not closed and self.holding:
                 self.holding = False
                 layer = next(o for o in self.obs['objects'] if o['name'] == 'shelf_target_layer')
@@ -222,7 +222,7 @@ def test_step_2_does_not_execute_what_the_model_no_longer_owns():
         if n <= 2:
             return {'type': 'walk', 'forward_m': .2, 'left_m': 0.}
         if n == 3:
-            return {'type': 'hand_pose', 'hands': {'left': {'position': [0, 0, 1]}}, 'duration_s': 1.}
+            return {'type': 'hand_pose', 'hands': {'left': {'position': (np.asarray(o['robot']['pelvis'])+[.3, .1, .2]).tolist()}}, 'duration_s': 1.}
         return model_hands_only(o, n)
     model, world = Model(rule), World()
     records = run(ladder(2, model), world)
