@@ -143,6 +143,10 @@ def model_usage(steps, keys):
     for s, v in sorted(steps.items()):
         t = lambda f: sum(v[k][f] for k in keys)
         ends = Counter(v[k]['end_reason'] for k in keys)
+        if s == 5:   # the reference alone: no model, its records carry no ladder source
+            out.append(f"| 5 | 无 VLM（参考策略单独跑，指令 {t('commands')} 条） | | | | | | {t('unreadable_openings')} | | | "
+                       f"{'，'.join(f'{e} {m}' for e, m in ends.most_common())} |")
+            continue
         out.append(f"| {s} | {t('calls')} | {t('invalid')} | {t('commands')} | {t('not_executed')} | {t('planner_refused')} | "
                    f"{t('reference_commands')} | {t('unreadable_openings')} | {t('attached')} / {t('closed_outside')} | "
                    f"{t('wrist_corrections')} | {'，'.join(f'{e} {m}' for e, m in ends.most_common())} |")
