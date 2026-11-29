@@ -290,3 +290,80 @@ def test_step_1_blocks_a_walk():
     world = World()
     records = run(ladder(1, model), world)
     assert [r.get('not_executed') is not None for r in records if r['ladder']['source'] == 'model'] == [True, False]
+
+
+# ---- the loop's two hooks and the planner's wrist feedback ----------------------------------
+def test_loop_budget_exempt_and_not_executed(tmp_path):
+    from test_exp3_loop import FK, StandInPlanner, drive
+    from kimodo_vla.agent.episode_log import load_episode
+    from kimodo_vla.agent.loop import CommandLoopPolicy
+
+    class Mixed:
+        needs_image = False
+
+        def __init__(self):
+            self.n, self.errors = 0, []
+
+        def next(self, observation, image=None, error=None):
+            self.n += 1
+            self.errors.append(error)
+            if self.n <= 4:      # the reference: four turns, exempt
+                c = {'type': 'turn', 'left_deg': 10.}
+                return {'source': 'reference', 'raw': c, 'command': c, 'error': None, 'budget_exempt': True}
+            c = {'type': 'walk', 'forward_m': .2, 'left_m': 0.}
+            return {'source': 'model', 'raw': c, 'command': c, 'error': None, 'not_executed': 'not yours'}
+    commander = Mixed()
+    policy = CommandLoopPolicy(None, None, tmp_path, config={'budgets': {'max_commands': 3}}, task_text='t',
+                               planner=StandInPlanner(), commander=commander, fk=FK)
+    drive(policy, steps=400)
+    episode = load_episode(tmp_path)
+    assert episode['summary']['end_reason'] == 'command_budget'
+    assert [c['type'] for c in episode['commands']] == ['turn']*4+['walk']*3     # 4 exempt + 3 counted
+    walks = episode['commands'][4:]
+    assert all(c['end']['status'] == 'planner_refused' and c['end']['error'] == 'not executed: not yours' for c in walks)
+    assert all(c.get('budget_exempt') for c in episode['commands'][:4]) and not any(c.get('budget_exempt') for c in walks)
+    assert commander.errors[5] == 'not executed: not yours'
+
+
+def test_loop_without_the_hooks_counts_as_before(tmp_path):
+    from test_exp3_loop import FK, ListCommander, StandInPlanner, drive
+    from kimodo_vla.agent.episode_log import load_episode
+    from kimodo_vla.agent.loop import CommandLoopPolicy
+    policy = CommandLoopPolicy(None, None, tmp_path, config={'budgets': {'max_commands': 2}}, task_text='t',
+                               planner=StandInPlanner(), commander=ListCommander([{'type': 'turn', 'left_deg': 10}]*5), fk=FK)
+    drive(policy)
+    episode = load_episode(tmp_path)
+    assert episode['summary']['end_reason'] == 'command_budget' and len(episode['commands']) == 2
+    assert not any('budget_exempt' in c for c in episode['commands'])
+
+
+def test_wrist_feedback_replans_an_open_hand_reach_only(tmp_path):
+    from kimodo_vla.agent.kinematic import KinematicPlanner
+    from test_exp3_loop import FK, sample, standing
+    q, root = standing()
+    obs = sample(1., q, root)
+
+    class Client:
+        def __init__(self):
+            self.messages = []
+
+        def plan(self, message):
+            self.messages.append(message)
+            world = np.tile(np.r_[obs['root_pos'], obs['root_quat'], np.zeros(29)], (6, 1))
+            return {'ok': True, 'passed': True, 'world': world.tolist(), 'end_torso': [0, 0]}
+    target = (np.asarray(obs['wrist_pos'][0])+[.10, 0, 0]).tolist()
+    command = {'type': 'hand_pose', 'duration_s': 1., 'hands': {'left': {'position': target}}}
+    context = {'history': [obs], 'heading': np.eye(3), 'hands': [0, 0], 'folder': tmp_path/'c', 'index': 7}
+    request = {'observation': {'oracle_history': [obs]}}
+    for feedback, hands, expected in ((True, [0, 0], 1+2), (False, [0, 0], 1), (True, [1, 1], 1)):
+        client = Client()
+        planner = KinematicPlanner(tmp_path, settings={'wrist_feedback': feedback}, fk=FK, client=client)
+        planner.start(command, {**context, 'hands': hands})
+        while planner.chunk(request) is not None:       # the wrist never moves: corrected up to move_corrections
+            pass
+        assert len(client.messages) == expected
+    aims = [m['wrist_targets']['left']['position'] for m in Client.__dict__.get('m', [])] or None
+    rows = [json.loads(l) for l in (tmp_path/'wrist-feedback.jsonl').read_text().splitlines()]
+    assert [r['correction'] for r in rows] == [1, 2] and rows[0]['command'] == 7
+    off = [np.linalg.norm(np.subtract(r['aims']['left'], target)) for r in rows]
+    assert off[0] == pytest.approx(.07, abs=1e-6) and off[1] == pytest.approx(.12, abs=1e-6)   # 0.7 x 0.10, capped at 0.12
