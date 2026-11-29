@@ -227,7 +227,10 @@ def run(args, config, report):
     optimizer.step()
     model.zero_grad(set_to_none=True)
     report["stage1_loss"] = float(losses["loss"].detach())
-    model.set_training_stage("adapter")
+    stages = config.training.get("stages") or {}
+    tune_kimodo = not embedded and stages.get("kimodo_start") is not None
+    after_warmup = "kimodo" if tune_kimodo else "adapter"
+    model.set_training_stage(after_warmup)
     with torch.autocast(device.type, dtype=torch.bfloat16, enabled=device.type == "cuda"):
         losses = model(**inputs)
     losses["loss"].backward()
@@ -240,6 +243,23 @@ def run(args, config, report):
         assert any(p.grad is not None for p in model.denoiser.root_model.cross_attention_blocks.parameters())
         assert all(p.grad is None for n, p in model.named_parameters()
                    if n.startswith("denoiser.") and "cross_attention_blocks" not in n)
+    elif after_warmup == "kimodo":
+        layers = int(config.model.kimodo_unfreeze_layers)
+        tuned = {}
+        expected = set()
+        for name in ("root_model", "body_model"):
+            block = getattr(model.denoiser, name)
+            tail = block.seqTransEncoder.layers[-layers:]
+            expected.update(p for layer in tail for p in layer.parameters())
+            expected.update(block.output_linear.parameters())
+            layer_gradients = [grad_sum(layer) for layer in tail]
+            output_gradient = grad_sum(block.output_linear)
+            assert min(layer_gradients) > 0 and output_gradient > 0
+            tuned[name] = {"tail_layer_gradients": layer_gradients, "output_gradient": output_gradient}
+        assert {p for p in model.denoiser.parameters() if p.requires_grad} == expected
+        assert all(p.grad is None for p in model.denoiser.parameters() if p not in expected)
+        report["kimodo_unfreeze"] = {"layers_per_backbone": layers, "gradients": tuned,
+                                      "trainable_parameters": sum(p.numel() for p in expected)}
     else:
         assert all(p.grad is None for p in model.denoiser.parameters())
     for p in model.parameters():
@@ -255,6 +275,8 @@ def run(args, config, report):
         losses = model(**inputs)
     losses["hand_loss"].backward()
     assert grad_sum(model.controlnet) == 0 and grad_sum(model.image_encoder) == 0
+    if after_warmup == "kimodo":
+        assert grad_sum(model.denoiser) == 0
     assert grad_sum(model.hand_head) > 0
     report["hand_detach"] = True
     model.zero_grad(set_to_none=True)
@@ -264,13 +286,19 @@ def run(args, config, report):
     checkpoint = checkpoint_dir / "training_state.pt"
     from omegaconf import OmegaConf
     atomic_json(checkpoint_dir / "config.json", OmegaConf.to_container(config, resolve=True))
-    model.set_training_stage("injection")
+    model.set_training_stage("kimodo" if after_warmup == "kimodo" else "injection")
     snapshot = {n: p.detach().cpu().clone() for n, p in model.checkpoint_parameters().items()}
     torch.save({"global_step": 1, "model": snapshot}, checkpoint)
     with torch.no_grad():
         next(model.image_encoder.adapter.parameters()).add_(1)
+        if after_warmup == "kimodo":
+            model.denoiser.root_model.output_linear.weight.add_(1)
+            model.denoiser.body_model.output_linear.weight.add_(1)
+    if after_warmup == "kimodo":
+        # Inference loads the tuned weights into a model with a frozen backbone.
+        model.set_training_stage("injection")
     model.load_controlnet_checkpoint(str(checkpoint))
-    assert all(torch.equal(p.cpu(), snapshot[n]) for n, p in model.checkpoint_parameters().items())
+    assert all(torch.equal(p.cpu(), snapshot[n]) for n, p in model.named_parameters() if n in snapshot)
     report["checkpoint_roundtrip"] = True
     report["smoke_checkpoint"] = str(checkpoint_dir.resolve())
     model.eval()

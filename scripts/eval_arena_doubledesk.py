@@ -43,11 +43,17 @@ def main():
     parser.add_argument("--port", type=int, default=19871)
     parser.add_argument("--persistent-sim", type=int, choices=(0, 1), default=0,
                         help="reuse one simulator process per seed; reduces CUDA allocator churn")
+    parser.add_argument("--repeats-per-seed", type=int, default=20,
+                        help="episodes per evaluation seed (the formal protocol uses 20)")
     parser.add_argument("--smoke", action="store_true", help="one short episode; NEVER a success-rate measurement")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument("--reference-manifest", type=Path,
                         help="Require identical simulator/controller assets and inference settings")
     args = parser.parse_args()
+    if args.repeats_per_seed < 1:
+        parser.error("--repeats-per-seed must be positive")
+    seeds = [0] if args.smoke else [0, 1, 2]
+    repeats_per_seed = 1 if args.smoke else args.repeats_per_seed
     task = TASKS[args.task]
     arena = args.arena_root.resolve()
     lab = arena / "isaaclab_twist2_g1"
@@ -61,7 +67,7 @@ def main():
     command = [args.sim_python, str(evaluator),
         "--task", task["task"],
         "--env_config_yaml", str(environment), "--model-path", str(args.checkpoint.resolve()),
-        "--repeats_per_seed", "1" if args.smoke else "20", "--persistent_sim", str(args.persistent_sim),
+        "--repeats_per_seed", str(repeats_per_seed), "--persistent_sim", str(args.persistent_sim),
         "--max_steps", "30" if args.smoke else str(task["max_steps"]), "--video_fps", "50",
         "--post_termination_record_steps", "10", "--record_video_every_n", "0", "--step_log_every_n", "100",
         "--robot_type", "unitree_g1_refpose_v3_1", "--sonic_encoder_path", str(sonic / "model_encoder.onnx"),
@@ -72,7 +78,7 @@ def main():
         f"cuda:{args.server_gpu if args.server_gpu is not None else args.gpu}",
         "--server_host", "127.0.0.1", "--server_port", str(args.port), "--server_scheme", "http",
         "--server_ready_timeout", "600", "--lerobot_server_timeout", "30"]
-    for seed in ([0] if args.smoke else [0, 1, 2]):
+    for seed in seeds:
         command.extend(["--seed", str(seed)])
     receipt = {"command": command, "smoke_only": args.smoke, "task_slug": args.task,
         "policy_checkpoint": str(args.checkpoint.resolve()),
@@ -110,7 +116,7 @@ def main():
     # The upstream evaluator can exit zero after HTTP 500s and report timeout.
     # Require evidence of real policy inference, for smoke AND formal scoring.
     episode_files = list((args.out / "episodes").glob("*.json"))
-    expected = 1 if args.smoke else 60
+    expected = len(seeds) * repeats_per_seed
     if len(episode_files) != expected:
         raise RuntimeError(f"Expected {expected} episodes, found {len(episode_files)}")
     logs = list((args.out / "logs").glob("server__*.log"))

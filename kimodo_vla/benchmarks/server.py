@@ -12,7 +12,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import threading
+import time
 import traceback
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -48,6 +50,14 @@ class ChunkPolicy:
         self.agent = agent
         self.adapter = adapter
         self.lock = threading.Lock()
+        latency_path = os.environ.get("KIMODO_LATENCY_JSONL", "").strip()
+        self._latency_path = latency_path or None
+
+    def _record_latency(self, record: Mapping[str, Any]) -> None:
+        if self._latency_path is None:
+            return
+        with open(self._latency_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps(record, separators=(",", ":")) + "\n")
 
     def reset(self, seed: int | None = None) -> None:
         with self.lock:
@@ -55,13 +65,33 @@ class ChunkPolicy:
             self.agent.reset(seed)
 
     def __call__(self, request: Mapping[str, Any]) -> Any:
+        request_start = time.perf_counter()
         with self.lock:
-            for obs in self.adapter.to_observations(request):
+            observe_start = time.perf_counter()
+            observations = self.adapter.to_observations(request)
+            observe_decode_s = time.perf_counter() - observe_start
+            observe_start = time.perf_counter()
+            for obs in observations:
                 self.agent.observe(obs)
+            observe_agent_s = time.perf_counter() - observe_start
+            plan_start = time.perf_counter()
             chunk = self.agent.replan()
+            plan_s = time.perf_counter() - plan_start
             if abs(chunk.fps - self.adapter.control_fps) > 1e-6:
                 raise ValueError(f"plan is at {chunk.fps} fps, the benchmark runs at {self.adapter.control_fps}")
-            return self.adapter.to_response(chunk, request)
+            response_start = time.perf_counter()
+            response = self.adapter.to_response(chunk, request)
+            response_s = time.perf_counter() - response_start
+            self._record_latency({
+                "request_total_s": time.perf_counter() - request_start,
+                "observation_decode_s": observe_decode_s,
+                "observation_record_s": observe_agent_s,
+                "plan_s": plan_s,
+                "response_encode_s": response_s,
+                "observations": len(observations),
+                "planner": getattr(self.agent.planner, "last_latency", {}),
+            })
+            return response
 
 
 @dataclass(frozen=True)

@@ -1,0 +1,20 @@
+_base_: arena_sonicx7_groot_plan_b.yaml
+
+main:
+  batch_size: 128
+  micro_batch_size: 16
+  num_workers: 8
+  max_steps: 150000
+  allow_world_size_change: true
+  save_root: log/arena_sonicx7_groot_kimodo16
+  preflight_report: outputs/sonicx7_kimodo16_preflight/groot_preflight.json
+  score_checkpoints: [25000, 50000, 100000, 150000]
+
+model:
+  kimodo_unfreeze_layers: 16
+
+training:
+  optimizer:
+    kimodo_lr: 2.0e-7
+  scheduler:
+    kimodo_warmup_steps: 10000

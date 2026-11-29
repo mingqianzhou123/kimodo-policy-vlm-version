@@ -1,5 +1,6 @@
 import math
 import os
+import time
 import torch
 from torch import nn
 from omegaconf import OmegaConf
@@ -1046,6 +1047,8 @@ class KimodoPolicy(nn.Module):
         rtc_frozen_frames: int = 0,
         rtc_ramp_power: float = 1.0,
     ) -> dict[str, torch.Tensor]:
+        latency_enabled = bool(os.environ.get("KIMODO_LATENCY_JSONL", "").strip())
+        predict_start = time.perf_counter() if latency_enabled else 0.0
         if isinstance(instruction, str):
             instruction = [instruction]
         if history_motion.ndim == 2:
@@ -1360,7 +1363,12 @@ class KimodoPolicy(nn.Module):
                 dtype=denoiser_dtype,
                 generator=generator,
             )
+        diffusion_step_times = []
+        if latency_enabled:
+            torch.cuda.synchronize(self.device) if self.device.type == "cuda" else None
+        diffusion_start = time.perf_counter() if latency_enabled else 0.0
         for step in range(diffusion_steps - 1, -1, -1):
+            step_start = time.perf_counter() if latency_enabled else 0.0
             current_history = current_motion[:, :history_length]
             current_motion[:, :history_length] = torch.where(
                 history_feature_mask,
@@ -1439,6 +1447,17 @@ class KimodoPolicy(nn.Module):
                     predicted_clean_hand,
                     sampler_timestep,
                 )
+            if latency_enabled:
+                if self.device.type == "cuda":
+                    torch.cuda.synchronize(self.device)
+                diffusion_step_times.append(time.perf_counter() - step_start)
+
+        if latency_enabled:
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+            diffusion_end = time.perf_counter()
+        else:
+            diffusion_end = 0.0
 
         # The final DDIM step returns clean x0.  Apply the same soft overlap one
         # last time in clean space; this makes frozen frames exact and keeps the
@@ -1520,6 +1539,18 @@ class KimodoPolicy(nn.Module):
             output = {
                 key: value[0] if torch.is_tensor(value) and value.ndim > 0 and value.shape[0] == 1 else value
                 for key, value in output.items()
+            }
+        if latency_enabled:
+            if self.device.type == "cuda":
+                torch.cuda.synchronize(self.device)
+            predict_end = time.perf_counter()
+            self.last_latency = {
+                "predict_future_total_s": predict_end - predict_start,
+                "pre_diffusion_s": diffusion_start - predict_start,
+                "diffusion_total_s": diffusion_end - diffusion_start,
+                "diffusion_step_s": diffusion_step_times,
+                "post_diffusion_s": predict_end - diffusion_end,
+                "diffusion_steps": int(diffusion_steps),
             }
         return output
 

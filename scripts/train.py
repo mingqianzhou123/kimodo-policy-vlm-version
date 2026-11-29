@@ -255,11 +255,18 @@ def make_optimizer(model, config, device, step=0, previous=None):
         for parameter, state in previous.state.items():
             optimizer.state[parameter] = state
     base_schedule = lr_schedule(config)
-    adapter_warmup = int(config.training.scheduler.get("adapter_warmup_steps", 0))
-    adapter_start = int((config.training.get("stages") or {}).get("adapter_start", 0))
+    scheduler_cfg = config.training.scheduler
+    stages = config.training.get("stages") or {}
+    adapter_warmup = int(scheduler_cfg.get("adapter_warmup_steps", 0))
+    adapter_start = int(stages.get("adapter_start", 0))
+    kimodo_warmup = int(scheduler_cfg.get("kimodo_warmup_steps", 0))
+    kimodo_start = int(stages.get("kimodo_start") or 0)
+
     def schedule_for(group):
         if adapter_warmup and group["name"].startswith("vl_adapter"):
             return lambda update: base_schedule(update) * min(1.0, max(0, update - adapter_start) / adapter_warmup)
+        if kimodo_warmup and group["name"].startswith("kimodo"):
+            return lambda update: base_schedule(update) * min(1.0, max(0, update - kimodo_start) / kimodo_warmup)
         return base_schedule
     scheduler = LambdaLR(optimizer, [schedule_for(group) for group in groups], last_epoch=step - 1)
     return groups, optimizer, scheduler
@@ -293,12 +300,17 @@ def build_dataset(config, text):
 
 
 def lr_schedule(config):
-    warmup, total, floor = config.training.scheduler.warmup_steps, config.main.max_steps, config.training.scheduler.min_lr_ratio
+    scheduler = config.training.scheduler
+    warmup, floor = scheduler.warmup_steps, scheduler.min_lr_ratio
+    cosine_end = scheduler.get("cosine_end_step")
+    if cosine_end is not None and not warmup < cosine_end <= config.main.max_steps:
+        raise ValueError("cosine_end_step must follow warmup and not exceed max_steps")
+    total = config.main.max_steps if cosine_end is None else cosine_end
 
     def factor(step: int) -> float:
         if step < warmup:
             return step / max(1, warmup)
-        progress = (step - warmup) / max(1, total - warmup)
+        progress = min(1.0, (step - warmup) / max(1, total - warmup))
         return floor + (1 - floor) * 0.5 * (1 + math.cos(math.pi * progress))
 
     return factor
@@ -595,6 +607,8 @@ def main() -> None:
                       "lr_adaln": lrs.get("adaln", 0.0), "stage": stage, "s_per_step": seconds,
                       "data_s_per_step": window_data / main_cfg.log_every,
                       "gpu_peak_memory_gb": torch.cuda.max_memory_allocated(device) / 1e9 if device.type == "cuda" else 0}
+            if config.model.get("kimodo_unfreeze_layers", 0):
+                record.update(lr_kimodo=lrs.get("kimodo", 0.0), lr_vl_adapter=lrs.get("vl_adapter", 0.0))
             if main_cfg.get("max_update_loss") is not None or main_cfg.get("max_update_grad_norm") is not None:
                 record.update(skipped_update=skipped, skipped_updates=skipped_updates)
             metrics_file.write(json.dumps(record) + "\n")

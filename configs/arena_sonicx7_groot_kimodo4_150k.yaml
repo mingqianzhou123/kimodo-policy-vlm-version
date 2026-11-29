@@ -1,0 +1,8 @@
+_base_: arena_sonicx7_groot_plan_b.yaml
+
+main:
+  save_root: log/arena_sonicx7_groot_kimodo4
+  preflight_report: outputs/sonicx7_kimodo4_preflight/groot_preflight.json
+
+model:
+  kimodo_unfreeze_layers: 4

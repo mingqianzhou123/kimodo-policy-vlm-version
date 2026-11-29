@@ -1,0 +1,12 @@
+_base_: arena_sonicx7_groot_plan_b.yaml
+
+main:
+  max_steps: 200000
+  save_root: log/arena_sonicx7_groot_plan_b
+  preflight_report: outputs/sonicx7_plan_b_continue_20261123/groot_preflight.json
+  score_checkpoints: [200000]
+
+training:
+  scheduler:
+    # Keep every learning-rate group at its 150k value during continuation.
+    cosine_end_step: 150000

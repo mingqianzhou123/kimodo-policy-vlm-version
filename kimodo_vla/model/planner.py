@@ -27,6 +27,8 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import time
 from pathlib import Path
 from typing import Callable, Sequence
 
@@ -37,6 +39,11 @@ from kimodo_vla.core.types import ActionChunk, Observation, yaw_matrix, yaw_of
 from kimodo_vla.model.features import KimodoFeatures, lerp_rows
 from kimodo_vla.model.kimodo_policy import KimodoPolicy, KimodoPolicyConfig
 from kimodo_vla.motion.g1_reference import _interpolate_motion
+
+
+def _sync_latency(device: torch.device) -> None:
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
 
 ROOT_BOUNDARIES = ("history", "first_prediction", "extrapolate")
 # (executed model-rate prefix [n, 2], whole prediction [T, 2]) -> the prefix to execute
@@ -285,6 +292,8 @@ class KimodoPlanner:
 
     @torch.inference_mode()
     def plan(self, history: Sequence[Observation]) -> ActionChunk:
+        latency_enabled = bool(os.environ.get("KIMODO_LATENCY_JSONL", "").strip())
+        plan_start = time.perf_counter() if latency_enabled else 0.0
         obs = history[-1]
         if self._first_heading is None:
             self._first_heading = yaw_matrix(float(yaw_of(history[0].root_rot)))
@@ -292,10 +301,12 @@ class KimodoPlanner:
         dtype = next(self.model.controlnet.parameters()).dtype
         cut = int(round(obs.step * self.model_fps / self.control_fps))
 
+        condition_start = time.perf_counter() if latency_enabled else 0.0
         motion, mask, last_rot, last_root = self.condition_history(history)
         history_motion = motion.unsqueeze(0).to(device)
         history_mask = mask.unsqueeze(0).to(device)
         text = self._text_embedding(obs.instruction)
+        condition_s = time.perf_counter() - condition_start if latency_enabled else 0.0
         generator = None
         if self.seed is not None:
             generator = torch.Generator(device=device)
@@ -313,6 +324,7 @@ class KimodoPlanner:
                 if previous_hand is not None:
                     rtc["rtc_hand_reference"] = previous_hand[shift : shift + reference.shape[0]].unsqueeze(0).to(device)
 
+        model_start = time.perf_counter() if latency_enabled else 0.0
         output = self.model.predict_future(
             instruction=obs.instruction,
             egoview=self.egoview(obs).unsqueeze(0).to(device),
@@ -325,10 +337,23 @@ class KimodoPlanner:
             generator=generator,
             **rtc,
         )
+        if latency_enabled:
+            _sync_latency(device)
+        model_s = time.perf_counter() - model_start if latency_enabled else 0.0
         hand_clean = output.get("hand_clean") if rtc_hand else None
         self._previous = (cut, output["motion_features"].float().cpu(), None if hand_clean is None else hand_clean.float().cpu(),
                           obs.instruction)
+        decode_start = time.perf_counter() if latency_enabled else 0.0
         chunk = self._decode(output, obs, cut, last_rot, last_root)
+        decode_s = time.perf_counter() - decode_start if latency_enabled else 0.0
+        if latency_enabled:
+            self.last_latency = {
+                "plan_total_s": time.perf_counter() - plan_start,
+                "history_condition_s": condition_s,
+                "predict_future_s": model_s,
+                "decode_chunk_s": decode_s,
+                "predict_future": getattr(self.model, "last_latency", {}),
+            }
         self.num_plans += 1
         return chunk
 

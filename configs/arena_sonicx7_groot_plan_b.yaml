@@ -1,0 +1,21 @@
+_base_: arena_sonicx7_groot_stable.yaml
+
+main:
+  max_steps: 150000
+  save_root: log/arena_sonicx7_groot_plan_b
+  preflight_report: outputs/sonicx7_plan_b_preflight/groot_preflight.json
+  score_checkpoints: [25000, 50000, 100000, 150000]
+
+model:
+  groot_injection_mode: cross_attention
+  kimodo_unfreeze_layers: 2
+
+training:
+  stages:
+    # Both groups join at the same boundary. The VLM backbone stays frozen.
+    adapter_start: 10000
+    kimodo_start: 10000
+  optimizer:
+    kimodo_lr: 1.0e-6
+  scheduler:
+    kimodo_warmup_steps: 3000
