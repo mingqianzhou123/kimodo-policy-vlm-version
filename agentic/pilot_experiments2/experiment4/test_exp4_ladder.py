@@ -251,7 +251,7 @@ def test_step_1_model_grasps_reference_carries():
                 return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
                     'left': {'position': (box+.15*left).tolist()}, 'right': {'position': (box-.15*left).tolist()}}}
             return {'type': 'hand', 'left': 'close', 'right': 'close'}
-        if closed(o) and box[2] < box0[2]+.05:
+        if closed(o) and on_table(box) and box[2] < box0[2]+.05:
             w = o['robot']['wrists']
             return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
                 s: {'position': (np.asarray(w[s]['position'])+[0, 0, .15]).tolist()} for s in ('left', 'right')}}
