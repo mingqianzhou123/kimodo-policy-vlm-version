@@ -265,7 +265,7 @@ def test_step_1_model_grasps_reference_carries():
         w = o['robot']['wrists']
         if o['last_command']['command']['type'] == 'hand':      # opened: hands out along their line
             out = np.asarray(w['left']['position'])-np.asarray(w['right']['position'])
-            out = .12*out/np.linalg.norm(out)
+            out = .3*out/np.linalg.norm(out)   # toy world: held moves squeeze the wrists into the box
             return {'type': 'hand_pose', 'duration_s': 1., 'hands': {
                 'left': {'position': (np.asarray(w['left']['position'])+out).tolist()},
                 'right': {'position': (np.asarray(w['right']['position'])-out).tolist()}}}
