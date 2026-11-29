@@ -18,6 +18,10 @@
                   "thresholds": "../experiment3/exp3_thresholds.json", "planner": {"name": "hitch", "wrist_feedback": true},
                   "attach_box": {"thresholds": "../experiment3/exp3_thresholds.json"},
                   "_about": "Step 4: plus contact: when both hands close with both wrists in the box's graspable region (the judge's link-2 position ranges), the box is fixed to the hands until a hand opens (agentic/arena/command_loop.py)."},
+  "attach_check": {"kind": "ladder", "file": "exp4_ladder.py", "step": 5, "vlm": "qwen38_27b", "reference": "scripted_hitch_main2",
+                   "thresholds": "../experiment3/exp3_thresholds.json", "planner": {"name": "hitch"},
+                   "attach_box": {"thresholds": "../experiment3/exp3_thresholds.json"},
+                   "_about": "Self-check only: the reference alone with step 4's attach, to see without the model that the box follows the hands."},
   "ladder5": {"kind": "ladder", "file": "exp4_ladder.py", "step": 5, "vlm": "qwen38_27b", "reference": "scripted_hitch_main2",
               "thresholds": "../experiment3/exp3_thresholds.json", "planner": {"name": "hitch"},
               "_about": "Step 5: the reference alone, exactly scripted_hitch_main2. Self-check only; the formal step 5 is experiment 3's second measurement (ev2heft, 57/60)."}

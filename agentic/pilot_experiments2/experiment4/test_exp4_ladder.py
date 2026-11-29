@@ -161,9 +161,9 @@ def test_config_extends_experiment_3():
     assert {k: {x: y for x, y in v.items() if x != '_dir'} for k, v in config['commanders'].items() if k in base['commanders']} \
         == base['commanders']
     steps = {name: spec['step'] for name, spec in config['commanders'].items() if spec['kind'] == 'ladder'}
-    assert sorted(steps.values()) == [0, 1, 2, 3, 4, 5]
+    assert sorted(steps.values()) == [0, 1, 2, 3, 4, 5, 5]
     for name, spec in config['commanders'].items():
-        if spec['kind'] == 'ladder':
+        if spec['kind'] == 'ladder' and name != 'attach_check':
             assert spec['vlm'] == 'qwen38_27b' and spec['reference'] == 'scripted_hitch_main2'
             assert spec['planner'].get('wrist_feedback', False) == (spec['step'] in (3, 4))
             assert bool(spec.get('attach_box')) == (spec['step'] == 4)
@@ -362,7 +362,6 @@ def test_wrist_feedback_replans_an_open_hand_reach_only(tmp_path):
         while planner.chunk(request) is not None:       # the wrist never moves: corrected up to move_corrections
             pass
         assert len(client.messages) == expected
-    aims = [m['wrist_targets']['left']['position'] for m in Client.__dict__.get('m', [])] or None
     rows = [json.loads(l) for l in (tmp_path/'wrist-feedback.jsonl').read_text().splitlines()]
     assert [r['correction'] for r in rows] == [1, 2] and rows[0]['command'] == 7
     off = [np.linalg.norm(np.subtract(r['aims']['left'], target)) for r in rows]
