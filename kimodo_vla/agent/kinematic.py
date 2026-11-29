@@ -20,7 +20,8 @@ it translates. HITCH runs in its own environment (``hitch_server.py``), started 
   hand        the hand bits change; the body holds the reference it is on
 
 ``wrist_feedback`` (off by default; experiment 4's step 3, the true-pose closed loop): after a hand_pose command
-carried out with both hands open, a wrist measured more than ``wrist_tolerance_m`` / ``wrist_tolerance_deg`` off its
+carried out with both hands open, the body holds ``wrist_settle_s`` (the arm catches up with its reference), then a
+wrist measured more than ``wrist_tolerance_m`` / ``wrist_tolerance_deg`` off its
 target (the five-link judge's link-3 thresholds) is planned again, aimed ``wrist_feedback_gain`` times its error
 beyond the target (at most ``wrist_feedback_max_m`` from it), for ``wrist_feedback_s``, at most ``move_corrections``
 times, as walks are walked off again. The command's target stays the commanded one. With a hand closed the wrist
@@ -62,6 +63,10 @@ CHUNK = 25
 SETTINGS = {k: KIMODO_SETTINGS[k] for k in ('hand_toggle_s', 'walk_tolerance_m', 'turn_tolerance_deg', 'move_corrections',
                                              'tracker', 'avoid_rules', 'wrist_feedback', 'wrist_feedback_gain',
                                              'wrist_feedback_max_m', 'wrist_feedback_s')}
+# with wrist_feedback, the hold before the wrists are measured: the Kimodo planner's hand_settle_s ("a hand_pose command
+# ends this long after its path does"). Measured right at the path's end, the arm still lagging, the correction overshot:
+# development 90003 (right wrist 7.6 cm behind) then failed to lift a box step 2 lifted, 90005 pushed it off the table.
+SETTINGS['wrist_settle_s'] = KIMODO_SETTINGS['hand_settle_s']
 SETTINGS.update(hitch_python=None, hand='dex3', walk_palms=[.10, .30, .95],
                 reach_lean_deg=[10, 20],      # a refused reach is retried with this torso lean (HITCH plans both together)
                 slower_when_carrying=True,    # walks with a hand closed at HITCH's slower timing
@@ -251,6 +256,11 @@ class KinematicPlanner(Planner):
         """wrist_feedback: plan the reach again with each wrist that is off aimed beyond its target; None when both
         arrived (or the planner refuses the corrected reach)."""
         from kimodo_vla.oracle.geometry import angle_deg
+        if not self.reach.get('settled'):
+            self.reach['settled'] = True
+            self.queue = self.hold(obs, max(1, int(round(self.settings['wrist_settle_s']*50))))
+            rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
+            return rows
         off = {}
         for i, side in enumerate(SIDES):
             if side not in self.reach['goals']:
@@ -288,6 +298,7 @@ class KinematicPlanner(Planner):
         if plan is None:
             self.reach = None
             return None
+        self.reach['settled'] = False      # settle again before the next measurement
         rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
         return rows
 
