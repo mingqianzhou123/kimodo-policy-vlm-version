@@ -161,13 +161,23 @@ def test_config_extends_experiment_3():
     assert {k: {x: y for x, y in v.items() if x != '_dir'} for k, v in config['commanders'].items() if k in base['commanders']} \
         == base['commanders']
     steps = {name: spec['step'] for name, spec in config['commanders'].items() if spec['kind'] == 'ladder'}
-    assert sorted(steps.values()) == [0, 1, 2, 3, 4, 5, 5]
+    assert sorted(steps.values()) == [0, 1, 1, 2, 2, 3, 4, 5, 5]
     for name, spec in config['commanders'].items():
         if spec['kind'] == 'ladder' and name != 'attach_check':
-            assert spec['vlm'] == 'qwen38_27b' and spec['reference'] == 'scripted_hitch_main2'
+            assert spec['vlm'] == ('gemini' if name.endswith('_gem') else 'qwen38_27b')
+            assert spec['reference'] == 'scripted_hitch_main2'
             assert spec['planner'].get('wrist_feedback', False) == (spec['step'] in (3, 4))
             assert bool(spec.get('attach_box')) == (spec['step'] == 4)
 
+
+
+def test_gemini_steps_differ_from_27b_only_in_the_model():
+    config = json.loads((HERE/'exp4_harness.json').read_text())['commanders']
+    for k in (1, 2):
+        gem, q27 = dict(config[f'ladder{k}_gem']), dict(config[f'ladder{k}_q27'])
+        assert gem.pop('vlm') == 'gemini' and q27.pop('vlm') == 'qwen38_27b'
+        gem.pop('_about'), q27.pop('_about')
+        assert gem == q27
 
 def test_step_5_is_the_reference_alone():
     plain, alone = World(), World()
