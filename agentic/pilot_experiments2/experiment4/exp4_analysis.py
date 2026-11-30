@@ -5,6 +5,9 @@ on their 60.
 
     python agentic/pilot_experiments2/experiment4/exp4_analysis.py --step 1 'exp4eval-pp_box-ladder1_q27-f1-*' \\
         --step 2 'exp4eval-pp_box-ladder2_q27-f2-*' ... --out <json outside the repository>
+    # Gemini (steps 1 and 2 only; its step 0 is experiment 3's Gemini run):
+    python agentic/pilot_experiments2/experiment4/exp4_analysis.py --step 0 'exp3eval-pp_box-gemini-e1gem-g*r*' \\
+        --step 1 'exp4eval-pp_box-ladder1_gem-f1-*' --step 2 'exp4eval-pp_box-ladder2_gem-f2-*' --shared-only
 
 Steps 0 and 5 default to experiment 3's runs (27B formal run e1q27, the reference policy's second measurement
 ev2heft). Prints markdown: on the shared episodes success with 95% Wilson intervals and Arena's flag, adjacent
@@ -66,7 +69,10 @@ def usage(run):
             'reference_commands': sum(1 for c in starts.values() if c.get('budget_exempt')),
             'attached': sum(a['event'] == 'attached' for a in attach),
             'closed_outside': sum(a['event'] == 'closed outside the region' for a in attach),
-            'wrist_corrections': len(feedback), 'end_reason': summary.get('end_reason')}
+            'wrist_corrections': len(feedback), 'end_reason': summary.get('end_reason'),
+            'input_tokens': sum(c.get('input_tokens') or 0 for c in model),
+            'output_tokens': sum(c.get('output_tokens') or 0 for c in model),
+            'cost_usd': sum(c.get('cost_usd') or 0. for c in model)}
 
 
 def judge_all(pattern):
@@ -153,6 +159,16 @@ def model_usage(steps, keys):
     return out+['']
 
 
+def costs(steps, keys):
+    """Token use and spend of the hosted model's calls (cost_usd of each call, from the prices in the configuration)."""
+    out = ['| 台阶 | VLM 调用 | 输入 token | 输出 token（含思考） | 花费（美元） |', '|---|---|---|---|---|']
+    for s, v in sorted(steps.items()):
+        t = lambda f: sum(v[k][f] for k in keys)
+        if t('cost_usd'):
+            out.append(f"| {s} | {t('calls')} | {t('input_tokens'):,} | {t('output_tokens'):,} | {t('cost_usd'):.2f} |")
+    return out+[''] if len(out) > 2 else []
+
+
 def per_episode(steps):
     order = sorted(steps)
     keys = sorted(set.union(*(set(v) for v in steps.values())))
@@ -174,6 +190,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--step', nargs=2, action='append', metavar=('STEP', 'PATTERN'), default=[])
     p.add_argument('--out', type=Path)
+    p.add_argument('--shared-only', action='store_true', help='Leave out the table of the steps with more episodes')
     a = p.parse_args()
     patterns = {**DEFAULTS, **{int(s): pattern for s, pattern in a.step}}
     steps = {s: judge_all(pattern) for s, pattern in sorted(patterns.items())}
@@ -181,8 +198,8 @@ def main():
         print(f'<!-- step {s}: {len(v)} episodes from {patterns[s]} -->')
     keys = sorted(set.intersection(*(set(v) for v in steps.values())))
     text = [f'各级共有的 {len(keys)} 个回合：', '']
-    text += tables(steps, keys)+links(steps, keys)+model_usage(steps, keys)
-    full = {s: v for s, v in steps.items() if len(v) > len(keys)}
+    text += tables(steps, keys)+links(steps, keys)+model_usage(steps, keys)+costs(steps, keys)
+    full = {} if a.shared_only else {s: v for s, v in steps.items() if len(v) > len(keys)}
     if full:
         all_keys = sorted(set.intersection(*(set(v) for v in full.values())))
         text += [f"台阶 {'、'.join(map(str, sorted(full)))} 各自的 {len(all_keys)} 个回合（不做相邻比较）：", '']
