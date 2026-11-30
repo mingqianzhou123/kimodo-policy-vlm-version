@@ -7,6 +7,12 @@ metres) and, when the previous reply asked for one, a camera capture of this ins
 and wrists, hand command, object poses, contact forces and Arena's own success check. When a
 reply says ``end`` it stops the episode the way the grasp loop does. Nothing here changes mass,
 friction, geometry or any shared asset; the box only gains a contact report (``grasp_scene``).
+
+Experiment 4's step 4 (``COMMAND_ATTACH``, set by the launcher only for a commander with ``attach_box``): when both
+hands become closed with both measured wrists inside the box's graspable region (the five-link judge's link-2
+position ranges, in the robot-aligned box frame), the box is fixed to the hands: before every control step its pose
+is written as it was relative to the wrists' midpoint in the body's heading frame, with zero velocity, until either
+hand opens. Each attach and release goes to ``loop/attach.jsonl``; ``steps.jsonl`` rows carry ``attached``.
 """
 import importlib
 import json
@@ -34,6 +40,17 @@ FALL_HEIGHT_M, FALL_TILT_DEG = .40, 60.
 def yaw_deg(quat_wxyz):
     r = rotation_wxyz(quat_wxyz)
     return float(np.degrees(np.arctan2(r[1, 0], r[0, 0])))
+
+
+def matrix_to_wxyz(m):
+    """Rotation matrix -> unit quaternion (w, x, y, z)."""
+    m = np.asarray(m, dtype=float)
+    w = np.sqrt(max(0., 1.+m[0, 0]+m[1, 1]+m[2, 2]))/2
+    x = np.copysign(np.sqrt(max(0., 1.+m[0, 0]-m[1, 1]-m[2, 2]))/2, m[2, 1]-m[1, 2])
+    y = np.copysign(np.sqrt(max(0., 1.-m[0, 0]+m[1, 1]-m[2, 2]))/2, m[0, 2]-m[2, 0])
+    z = np.copysign(np.sqrt(max(0., 1.-m[0, 0]-m[1, 1]+m[2, 2]))/2, m[1, 0]-m[0, 1])
+    q = np.array([w, x, y, z])
+    return (q/np.linalg.norm(q)).tolist()
 
 
 def region(name, low, high, **extra):
@@ -64,6 +81,8 @@ class Hooks:
         sensor = env.scene.sensors['contact_forces']
         self.sensor_names = list(sensor.body_names)
         self.last_success = None
+        self.attach_rule = json.loads(os.environ.get('COMMAND_ATTACH') or 'null')
+        self.attached, self.were_closed = None, False
 
     # ---- objects --------------------------------------------------------------------------
     def stage_bounds(self, path):
@@ -323,6 +342,70 @@ class Hooks:
         self.captures += 1
         return {'capture_path': str(path), 'time': now, 'camera_name': name}
 
+    # ---- step 4: the box fixed to the hands --------------------------------------------------
+    def attach_state(self):
+        data = self.env.scene['robot'].data
+        root = data.root_state_w[0].detach().cpu().numpy()
+        wrists = data.body_pos_w[0, self.wrist_ids].detach().cpu().numpy()
+        box = self.env.scene['box'].data
+        cpu = lambda x: x[0].detach().cpu().numpy().astype(float)
+        # the centre (root_com_pos_w, as movable() reports it and the judge reads it) for the region; the link frame
+        # (root_pos_w, which the pose write sets) for the fixed offset
+        return root, wrists, cpu(box.root_com_pos_w), cpu(box.root_pos_w), cpu(box.root_quat_w)
+
+    def in_grasp_region(self, wrists, box_pos, box_quat, heading_deg):
+        """Each measured wrist against the judge's link-2 position ranges (kimodo_vla/agent/judge.py judge_box)."""
+        from kimodo_vla.agent.judge import wrist_in_box_frame
+        rule = self.attach_rule
+        half = rule['box_size_m']/2
+        relative = np.radians(((yaw_deg(box_quat)-heading_deg)+45.) % 90.-45.)
+        extent = half*(abs(np.cos(relative))+abs(np.sin(relative)))
+        checks = {}
+        for side, wrist, sign in (('left', wrists[0], 1.), ('right', wrists[1], -1.)):
+            p = wrist_in_box_frame(wrist, box_pos, heading_deg)
+            checks[side] = {'face_gap_m': float(sign*p[1]-extent), 'along_m': float(p[0]), 'height_m': float(p[2])}
+        ok = all(rule['grasp_face_gap_m'][0] <= c['face_gap_m'] <= rule['grasp_face_gap_m'][1]
+                 and rule['grasp_forward_m'][0] <= c['along_m'] <= rule['grasp_forward_m'][1]
+                 and rule['grasp_height_m'][0] <= c['height_m'] <= rule['grasp_height_m'][1] for c in checks.values())
+        return ok, checks
+
+    def attach_log(self, row):
+        with (self.run/'loop'/'attach.jsonl').open('a') as f:
+            f.write(json.dumps({'time': float(self.env.sim.current_time), **row})+'\n')
+
+    def apply_attach(self):
+        if self.attach_rule is None:
+            return
+        closed = bool(self.provider._left_hand_binary_state) and bool(self.provider._right_hand_binary_state)
+        root, wrists, box_centre, box_pos, box_quat = self.attach_state()
+        heading = yaw_deg(root[3:7])
+        yaw = rotation_wxyz(root[3:7])
+        c, s_ = yaw[0, 0], yaw[1, 0]
+        norm = max(np.hypot(c, s_), 1e-9)
+        turn = np.array([[c/norm, -s_/norm, 0.], [s_/norm, c/norm, 0.], [0., 0., 1.]])   # heading only
+        middle = wrists.mean(axis=0)
+        if self.attached is not None and not closed:
+            self.attached = None
+            self.attach_log({'event': 'released', 'box_position': box_centre.tolist()})
+        if self.attached is None and closed and not self.were_closed:
+            ok, checks = self.in_grasp_region(wrists, box_centre, box_quat, heading)
+            self.attach_log({'event': 'attached' if ok else 'closed outside the region', 'checks': checks,
+                             'box_position': box_centre.tolist(), 'wrists': wrists.tolist()})
+            if ok:
+                self.attached = {'offset': turn.T@(box_pos-middle), 'rotation': turn.T@rotation_wxyz(box_quat)}
+        self.were_closed = closed
+        if self.attached is not None:
+            import torch
+            position = middle+turn@self.attached['offset']
+            quat = matrix_to_wxyz(turn@self.attached['rotation'])
+            box = self.env.scene['box']
+            device = box.data.root_pos_w.device
+            pose = torch.tensor([[*position, *quat]], dtype=torch.float32, device=device)
+            write_pose = getattr(box, 'write_root_link_pose_to_sim', None) or box.write_root_pose_to_sim
+            write_velocity = getattr(box, 'write_root_com_velocity_to_sim', None) or box.write_root_velocity_to_sim
+            write_pose(pose)
+            write_velocity(torch.zeros((1, 6), dtype=torch.float32, device=device))
+
     # ---- every control step ---------------------------------------------------------------
     def after_step(self):
         env = self.env
@@ -342,6 +425,8 @@ class Hooks:
             from arena.grasp_scene import read_contact
             box = read_contact(env)
             row['box_contact'] = {k: box[k] for k in ('left_n', 'right_n', 'robot_other_n', 'external_n')}
+            if self.attach_rule is not None:
+                row['attached'] = self.attached is not None
         if self.count % SUCCESS_EVERY == 0:
             self.last_success = bool(self.rewards.compute_success_mask(env)[0].item())
             row['arena_success'] = self.last_success
@@ -383,6 +468,7 @@ def install_command_hooks():
         def act(current_env):
             action = get_action(current_env)
             hooks.after_step()
+            hooks.apply_attach()    # step 4 only (COMMAND_ATTACH); before the step the action is applied in
             return action
 
         client._post_json, provider.get_action = wrapped_post, act
