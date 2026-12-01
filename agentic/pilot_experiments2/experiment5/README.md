@@ -26,6 +26,7 @@
 - 参考策略、模型的冻结配置（c7dfe88：提示词模板、指令格式和范围、规划器、判定阈值、成功定义、40 条指令 / 60 次调用 / 连续 3 次不合法 / 7000 步的名额）、27B 的解码（c486a84：温度 0、400 token、不思考）、Gemini 的条目（`gemini-4-argon`，厂商默认档位）全部不改。冻结的判定程序（`judge.py`、`exp3_judge.py`、`exp3_thresholds.json`）不改。
 - 工具组的指令归属和第 1 级逐条相同（站位、搬运、退开归参考，交接条件相同，用同一个 `LadderCommander`，`step = 1`）；和第 1 级只差两处：观测里多一块 `geometry_tool`，任务那一行后面在第 1 级那段说明之后再加一段说明工具的块。
 - 反向组的规则见下面“反向组的交接规则”。
+- **反向组不是第 1 级的严格反面**（2026-12-01 总控核对时指出）：实验 4 的梯子把抬起后的 `tuck`（往身体方向收）、搬运时的 `insert` / `insert_check`（调拿着的箱子的高度）记在第 1 环（站位和姿态，`exp4_ladder.py` 的 `('stance', …)`），第 1 级由参考发。反向组里这三类也由参考发，因为它们都是 `hand_pose`。所以反向组 = “走、转、骨盆高度、躯干前倾四类指令归模型，所有 `hand_pose` 归参考”；第 1 级 = “这四类加上 `tuck`、`insert`、`insert_check`、搬运走路归参考，其余 `hand_pose` 归模型”。设计不改，读反向组的结果时带上这一点。
 
 ## 回合和次数
 
@@ -85,12 +86,21 @@
 
 ## 每种结果意味着什么（照研究计划第 9 节和计划第 7 节的话写，不超出它们）
 
-- **工具组接近第 2 级**（② 两次都没过门槛，① 两次都过）：研究计划第 9 节“伸手类几何工具已接近示教参考”一行：H1 成立；“评估方法新意：只加一个几何工具撑不起方法贡献，需认真考虑换题”。（这一行还说“腿部类无明显缺口、Kimodo 出局”，这次不测腿部类，那半句这次说明不了。）
-- **工具组仍远低于第 2 级**（② 两次都过门槛）：几何工具离参考的手部目标还差这么多（主对比 2 要量的就是这个差）。工具补上了多少看 ①。研究计划第 9 节没有写这种情况的去向，只报数，由团队定。
-- **工具组和第 1 级一样**（① 两次都没过门槛）：给了几何信息，这台模型还是给不出能执行、能拿起的手部目标。计划和研究计划没有写这种情况的去向，只报数，由团队定。
-- **反向组回升大**（③ 过门槛）、而且和第 2 级差不多（次要读数没过门槛）：只交手部目标、站位仍由模型给就够了，站位和手部目标不必一起决定（计划第 7 节“看两者是否必须一起决定”）。也回答实验 4 的 ②：台阶 0 → 1 没有回升，是因为站位本来不是问题。
-- **反向组和第 0 级一样**（③ 没过门槛），而第 2 级高：只交手部目标不够，站位也要交，两者要一起决定；实验 4 台阶 0 → 1 的持平是被后面一环盖住了。反向组里参考的手部目标是按箱子的位姿算的，不管模型站在哪；站位不对时规划器会拒收（会记下拒收时站在哪），所以这种结果读成“站位和手部目标在可达性上耦合”，不读成“模型不会站”。
-- **反向组在两者之间**（③ 过门槛、次要读数也过门槛）：站位由模型给有可测的代价，大小就是和第 2 级的差。
+先写定“没过门槛”怎么读（2026-12-01 总控核对时改）：30 个回合上没过门槛不等于“一样”或“接近”（例如 20/30 对 27/30 也过不了门槛）。所以下面每条都并列报实际成功数，不把“没过门槛”写成“一样”。
+
+工具组对第 2 级（② ）分三档，开跑前写定：
+- **接近第 2 级**：两次运行的成功数都不低于 **N/30**。N 由用户定；**总控提议 24/30（比第 2 级的 27 少不超过 3 个），待用户定**，定了写进这里再开跑。这一档时照研究计划第 9 节“伸手类几何工具已接近示教参考”一行：H1 成立；“评估方法新意：只加一个几何工具撑不起方法贡献，需认真考虑换题”。（这一行还说“腿部类无明显缺口、Kimodo 出局”，这次不测腿部类，那半句这次说明不了。）
+- **低于第 2 级**：② 两次都过门槛（同一方向）。几何工具离参考的手部目标还差这么多（主对比 2 要量的就是这个差）。工具补上了多少看 ①。研究计划第 9 节没有写这种情况的去向，只报数，由团队定。
+- **两者之间**（不满足上面任何一条，包括两次运行落在不同档）：有差距但没过门槛，说明不了，只报两次的成功数和配对表。
+
+工具组对第 1 级（①）：
+- **两次都过门槛**：几何工具补上了可测的一块，大小看成功数。
+- **没过门槛、没测出回升**（不写“和第 1 级一样”）：给了几何信息，在这 30 个上没测出这台模型的回升；并列报两次的实际成功数和第 1 级的 0/30。计划和研究计划没有写这种情况的去向，只报数，由团队定。
+
+反向组（③ 和次要读数，同样分档）：
+- **反向组回升大，而且接近第 2 级**（③ 过门槛，而且成功数不低于上面同一个 N/30）：只交手部目标、站位仍由模型给就够了，站位和手部目标不必一起决定（计划第 7 节“看两者是否必须一起决定”）。也回答实验 4 的 ②：台阶 0 → 1 没有回升，是因为站位本来不是问题。
+- **反向组没过门槛、没测出回升**（③ 没过门槛，不写“和第 0 级一样”，并列报实际成功数和第 0 级的 0/30），而第 2 级高：只交手部目标不够，站位也要交，两者要一起决定；实验 4 台阶 0 → 1 的持平是被后面一环盖住了。反向组里参考的手部目标是按箱子的位姿算的，不管模型站在哪；站位不对时规划器会拒收（会记下拒收时站在哪），所以这种结果读成“站位和手部目标在可达性上耦合”，不读成“模型不会站”。
+- **反向组在两者之间**（③ 过门槛，但成功数低于 N/30）：站位由模型给有代价；次要读数过门槛时可以说代价可测、大小就是和第 2 级的差，没过门槛时只报数、说明不了大小。
 - 研究计划第 9 节“实验 5（普遍性复核）只在一个任务或一个配置上成立 → 特例，不作为论文主张；如实记录”：这次的结论都只在一个任务、一个底座上，下面的限定语每次都要带上。
 
 ## 限定语（每个结论都带）
@@ -99,6 +109,7 @@
 - 实验 4 的门控按计划没有写“通过”（第二个底座没测），这一点不变。
 - 第 2 级重复那一次只用来量“同一条件跑两次翻几个回合”，不用来改写实验 4 的结论；它的结果和实验 4 原来那次并排列出。
 - 每组每个模型只跑一次（工具组 27B 两次）；相差 1–3 个回合的来回，先和第 2 级两次之间翻转的个数比，再说。
+- 反向组 = 走、转、骨盆高度、躯干前倾归模型，**所有** `hand_pose` 归参考（包括第 1 级里记作站位姿态的 `tuck`、`insert`、`insert_check`），不是第 1 级的严格反面（见五格表下面）。
 
 ## 花费（只对 Gemini，现在不能动）
 
@@ -147,6 +158,10 @@
 In this run the hand and arm targets are not yours. When you send a hand_pose command, its content is not used: the system moves the hands for the situation at that moment instead. With the box on the table and both hands open, it brings the open hands beside the box; with both hands closed and the box not yet lifted, it grips the box, lifts it and brings it toward the body; with the box held and not yet over the target board, it brings the box to the height for going in under the board above; with the held box over the target board, it sets the box down on the board and loosens the grip; with both hands open after the box has been lifted, it moves the hands off the box. These hand targets are computed from the box's pose. If the planner cannot carry one out, it is not executed and you are told the planner's reason. You give walk, turn, pelvis_height, torso_pitch, hand (open or close) and done, and send hand_pose when the hands should move.
 ```
 
+### 要查的一处（2026-12-01 总控核对时指出，开发机上查）
+
+“拿着、还没在目标层板范围上方”时触发会执行 `insert`（按目标层的高度把箱子升 / 降：最低角到层板上方 `place_clearance_m` = 0.10 m）。目标层板（约 0.648 m）比桌面（0.7455 m）低，所以模型刚抬起、箱子还在桌子上方就触发时，`insert` 会把箱子降到最低角离桌面只有约 2 mm 的高度；参考策略在桌子上方从不做这一步，而它自己的记录里写着降的时候箱子在手里会往下坠 4–7 cm，所以多半会压到桌面。`reverse_check` 里专门试一次。真会压到的话，提出替代办法（例如这种状态下不执行、告诉模型原因，说明那一段相应加一句）报给总控，不自己换。
+
 ### 走不通时
 
 - 开发布局上用一个不带模型的脚本（走到参考的站位、按状态发触发、开合手）把这套交接从头跑通，检查每一段都会被触发到、计数对、拒收回得去。跑不通的地方先写下替代办法和理由报给总控，不自己换。
@@ -159,19 +174,19 @@ In this run the hand and arm targets are not yours. When you send a hand_pose co
 
 #### 给模型看的块（观测里的 `geometry_tool`，每次问模型时现算）
 
-箱子还没拿着时（“拿着”的定义见上面分段读数）只有 `grasp`，拿着时只有 `place`。
+箱子还没拿着时（“拿着”的定义见上面分段读数）只有 `grasp`；拿着时只有 `place`；拿起过以后两手都张开、箱子已不在桌上时（松手以后），只有 `place.release_outward`（2026-12-01 总控核对时加：模型正是张手以后才要知道往哪边撤手，而交还给参考的条件就是两手张开、手腕离箱子侧面够远）。“在桌上” = 箱子中心的水平位置在桌子范围内、高度离开局不到 5 cm。
 
 | 字段 | 内容 | 怎么算 |
 |---|---|---|
 | `grasp.faces.left/right` | 要夹的两个面：面中心 `centre`、朝外方向 `outward` | 箱子三根轴里取最水平的两根，其中和机器人左右方向最接近的那根定这一对面；朝机器人左边的那个面归左手。面中心 = 箱子中心 + 朝外方向 × 半边长 |
 | `grasp.contact.left/right` | 贴上去时的手腕位姿：`position`、`palm`、`fingers`（指令格式） | 掌心朝箱子里（= −朝外方向）；手指沿面、取箱子另一根水平轴、指向离开机器人的方向；手掌中心落在面中心。手腕 = 面中心 − 0.090 m × 手指方向 + 0.017 m × 朝外方向（Dex3 手掌中心在手腕坐标里的位置，HITCH `wbc/robot/hands.py`，就是规划器算手掌用的那一点） |
-| `grasp.approach.left/right` | 贴上去之前的预备点：同样的朝向，`position` 沿朝外方向往外挪，`direction_in` = 往里的方向 | 往外挪到张开的拇指刚好在面上：手腕离面 0.077 m（第一批的手部尺寸 `thumb_reach_m`，张开的拇指在掌心一侧离手腕轴的距离），即比贴合位姿再往外 0.060 m |
+| `grasp.approach.left/right` | 贴上去之前的预备点：同样的朝向，`position` 沿朝外方向往外挪，`direction_in` = 往里的方向 | 往外挪到张开的手最突出的地方（拇指尖）刚好在面上：手腕离面 0.114 m，即比贴合位姿再往外 0.097 m。0.114 m 是手的尺寸：HITCH 的 Dex3 模型里每个手指关节放在张开的角度（`HANDS['dex3'].hold`）时，拇指最后一节的尖在掌心一侧离手腕轴 11.41 cm（沿手指方向 6.2 cm 处），手的其他部分在这一侧都不到 2.6 cm（`exp5_offline_check.py --hand` 量的）。第一稿用的是 `grasp-loop.json` 的 `thumb_reach_m` = 0.077 m：仓库里查不到它是怎么来的（第一批 f684c2f 加进来时没有说明），而且比手的模型量出来的短，所以换掉 |
 | `grasp.planner_would_accept.contact / approach` | 规划器现在（从机器人站的地方）接不接两手同时去贴合位姿 / 预备点的一条 `hand_pose` | 见下面“规划器接不接” |
 | `place.box_target` | 箱子放好时的中心 | 目标层板转过的矩形的中心（`oriented.center`），高度 = 层板顶面 + 箱子半边长 |
 | `place.move_both_wrists_by` | 两只手腕要一起挪多少 | `box_target` − 箱子中心现在的位置 |
 | `place.wrists_after_move` | 挪完以后两只手腕的位置 | 现在的手腕位置 + 上一行 |
 | `place.planner_would_accept_wrists_after_move` | 规划器现在接不接把两只手腕挪到上一行（朝向不变） | 同下 |
-| `place.release_outward.left/right` | 手撤开的朝外方向 | 两只手腕连线的水平方向，左手朝左手那边、右手相反 |
+| `place.release_outward.left/right` | 手撤开的朝外方向（拿着时和松手以后都给） | 两只手腕连线的水平方向，左手朝左手那边、右手相反 |
 
 不给的东西（用户定）：参考脚本里调出来的数（夹紧 2.5 cm、抬高 22 cm、张手前撤开 6 cm、先抬高 10 cm 再下去、层板上方留的间隙）和动作顺序。块里没有任何一个距离或高度是从参考脚本的选项来的，只用了箱子位姿和尺寸、目标层板的位姿、手的两个固定尺寸；有一条测试检查 `exp5_tool.py` 里不出现这些选项的名字。
 
@@ -184,14 +199,20 @@ In this run the hand and arm targets are not yours. When you send a hand_pose co
 #### 加的那段提示词（在第 1 级那段说明后面另起一行）
 
 ```text
-Each observation also has a block geometry_tool, computed by the system from the box's pose and size and the fixed size of the robot's hand. While the box is not held, its grasp part gives: the two faces of the box to hold (centre and outward direction of each; the left hand's face is the one toward the robot's left); for each hand, the wrist position, palm and finger directions with which the palm lies flat on the middle of its face (contact); for each hand, the same pose moved straight out from its face until the open thumb is at the face, and the direction in toward the face (approach); and whether the motion planner would accept a hand_pose to the contact poses and to the approach poses from where the robot stands now, with its reason, how far each target is beyond the arm's reach and the body shift the planner suggests when it would not. While the box is held, its place part gives: where the box's centre would rest on the middle of the target board, how far both wrists would have to move together to bring it there, the wrist positions after that move and whether the planner would accept them from where the robot stands now, and for each hand the outward direction away from the box. The block only describes; it commands nothing.
+Each observation also has a block geometry_tool, computed by the system from the box's pose and size and the fixed size of the robot's hand. While the box is not held, its grasp part gives: the two faces of the box to hold (centre and outward direction of each; the left hand's face is the one toward the robot's left); for each hand, the wrist position, palm and finger directions with which the palm lies flat on the middle of its face (contact); for each hand, the same pose moved straight out from its face until the open thumb is at the face, and the direction in toward the face (approach); and whether the motion planner would accept a hand_pose to the contact poses and to the approach poses from where the robot stands now, with its reason, how far each target is beyond the arm's reach and the body shift the planner suggests when it would not. While the box is held, its place part gives: where the box's centre would rest on the middle of the target board, how far both wrists would have to move together to bring it there, the wrist positions after that move and whether the planner would accept them from where the robot stands now, and for each hand the outward direction away from the box. After both hands have opened, once the box has been lifted and is off the table, its place part gives only those outward directions. The block only describes; it commands nothing.
 ```
 
 #### 开发和检查
 
-- 开发用时（上限 1 天）：2026-12-01 约 19:20 开始写工具（+08，Mac 上）；到写这一稿为止约 0.5 小时。开发机上的检查还没做。
-- 离线近似检查（不是冻结前的检查，只用来尽早看设计行不行）：Mac 上装了 HITCH（只装规划要用的包），在 46 个合成的箱子位姿（桌边后 0.12–0.20 m、任务的横向范围、转 ±45°，不是评测回合）上，参考的抓取站位、身体用 HITCH 从站位后 0.1 m 走过来的姿态（手在走路位置），问规划器接不接：贴合位姿 46/46 接，预备点 45/46 接（不接的那个箱子转了 −43.5°，左手预备点超出手臂 2.7 cm），参考自己的 `pre` 位姿 46/46 接。脚本 `exp5_offline_check.py`。近似之处：没有跟踪器、没有站稳的过程、起始姿态不是仿真里的实际姿态。
-- 冻结前的检查（要做）：开发布局 90000 系列上跑 `tool_check`（参考走到站位，替身脚本 `ToolFollower` 只照工具的预备点、贴合位姿伸手，再合手、抬起、按工具的挪动放置、张手、按朝外方向撤手；不带模型），看 ① 照工具伸手规划器肯接；② 工具当时说的“接 / 不接”和实际执行是否一致（`exp5_analysis.py --tool-check`）。另跑 `reverse_check`（参考策略当反向组的模型）把反向组的交接从头跑通。
+- 开发用时（上限 1 天）：2026-12-01 约 19:20 开始写工具（+08，Mac 上）；到写这一稿为止约 1.5 小时。开发机上的检查还没做。
+- **离线近似检查**（不是冻结前的检查，只用来尽早看设计行不行；`exp5_offline_check.py`）：Mac 上装了 HITCH（只装规划要用的包），在 46 个合成的箱子位姿（桌边后 0.12–0.20 m、任务的横向范围、转 ±45°，不是评测回合）上，参考的抓取站位、身体用 HITCH 从站位后 0.1 m 走过来的姿态（手在走路位置），问规划器接不接。近似之处：没有跟踪器、没有站稳的过程、起始姿态不是仿真里的实际姿态。
+  - 预备点用 0.077 m（第一稿）：贴合位姿 46/46 接，预备点 45/46 接，参考自己的 `pre` 位姿 46/46 接。
+  - 预备点用手的模型量出的 0.114 m（现在）：贴合位姿 46/46 接，**预备点 39/46 接**，参考 `pre` 46/46 接。不接的 7 个箱子都转了 29°–44°，都是 `HAND_REACH_LIMIT`，一只手超出 3.4–5.0 cm（转过的面的朝外方向有一大半朝前或朝后，往外挪 0.097 m 就把那只手推到离肩膀太远）。工具对这种情况照实回答“不接、超出多少”。要不要改预备点的定义、冻结前的检查怎么算通过，报总控定，没改。
+- **空跑会不会改变后面的规划**（总控核对时要求的检查；离线做了，`exp5_offline_check.py --state`，开发机上要再做）：同一个场景、同一串伸手（参考的 `via`、`pre`，每条从上一条规划的最后一帧接着规划），三种做法：不插空跑；每条之前插两次空跑（贴合、预备点）；用一个已经回答过很多别的请求的辅助进程。三种执行的规划逐字节相同（sha256 前 16 位 fee4bcbe58030d44、8e5618befc58c7fd）。HITCH 的辅助进程（`hitch_server.py`）每一行请求各自从传进来的起始姿态规划，代码里没有跨请求保存的东西。每次提问两次空跑（贴合 + 预备点）在 Mac 上用 0.8–1.1 s（跑了两遍）（两次都被接的情况；被拒时还要试前倾 10°、20°，会更久）。开发机上的耗时和工具组 30 个回合的总时长，到开发机上量了再写。
+- **冻结前的检查（要做，开发机）**：
+  - 开发布局 90000 系列上跑 `tool_check`（参考走到站位，替身脚本 `ToolFollower` 只照工具的预备点、贴合位姿伸手，再合手、抬起、按工具的挪动放置、张手、按工具在松手以后给的朝外方向撤手；不带模型），看 ① 照工具伸手规划器肯接；② 工具当时说的“接 / 不接”和实际执行是否一致（`exp5_analysis.py --tool-check`）。
+  - 在开发布局上重做上面的空跑检查：同一串指令，前面插不插空跑，执行的规划逐字节相同；量每次提问多出来的空跑耗时，估工具组 30 个回合要多久。
+  - 跑 `reverse_check`（参考策略当反向组的模型）把反向组的交接从头跑通；另外专门试一次“箱子拿起来、还在桌子范围上方就触发”（见反向组交接规则里的“要查的一处”）。
 
 内容（用户 2026-12-01 定）：由箱子位姿、尺寸和机器人手的固定尺寸算出，每次提问时放进观测——该夹哪两个面；每只手贴上去时的手腕位置、掌心和手指方向（按指令格式）；贴上去之前在面外侧的预备点（接近方向）；这些点从当前站位规划器接不接、差多少；放置时箱子该落在层板上哪里、两只手腕要一起挪多少、手撤开的朝外方向。
 

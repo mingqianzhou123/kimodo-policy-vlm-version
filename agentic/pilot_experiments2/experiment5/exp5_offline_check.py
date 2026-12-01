@@ -5,11 +5,57 @@ the task's reset range, yaw +-45 degrees; never an evaluation episode). Start po
 the stance and walked there by HITCH (palms at walk_palms, as after the reference's walk); no tracker, no settling.
 
     HITCH_PYTHON=<HITCH venv python> PYTHONPATH=<HITCH>/src python exp5_offline_check.py <repository root> <seed> <count>
+
+With ``--state <repository root>``: does the planner's helper keep anything between requests? The same reaches executed
+with and without the tool's dry runs before each, and in a helper that answered many requests before: the executed
+plans' sha256 must be identical; also prints the dry runs' seconds per question.
+
+With ``--hand`` (run with HITCH's own python, WBC_HAND=dex3): how far each link of the open Dex3 hand reaches from
+the wrist axis on the palm side, in HITCH's model (every finger joint at its open angle): THUMB_REACH_M of exp5_tool.
 """
 import json, os, sys
+
+
+def hand_extent():
+    import mujoco
+    from wbc.robot.hands import HANDS
+    from wbc.robot.model import build_model
+    hand = HANDS['dex3']
+    m = build_model(hand=hand, simulate=True)
+    d = mujoco.MjData(m)
+    for j in range(m.njnt):
+        n = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or ''
+        if 'hand_' in n:
+            side = 'left' if n.startswith('left') else 'right'
+            d.qpos[m.jnt_qposadr[j]] = hand.finger_target(side, n.removeprefix(f'{side}_'), False)
+    mujoco.mj_forward(m, d)
+    wrist = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, 'left_wrist_yaw_link')
+    R, p = d.xmat[wrist].reshape(3, 3), d.xpos[wrist]
+
+    def under_wrist(b):
+        while b:
+            if b == wrist:
+                return True
+            b = m.body_parentid[b]
+        return False
+    for g in range(m.ngeom):
+        b = m.geom_bodyid[g]
+        if not under_wrist(b) or m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH:
+            continue
+        mid = m.geom_dataid[g]
+        v = m.mesh_vert[m.mesh_vertadr[mid]:m.mesh_vertadr[mid]+m.mesh_vertnum[mid]]
+        local = (d.geom_xpos[g]+v@d.geom_xmat[g].reshape(3, 3).T-p)@R   # left wrist frame: x fingers, -y palm side
+        k = int(np.argmax(-local[:, 1]))
+        print(f"{mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b):28s} palm side {-local[k, 1]:.4f} m at {local[k, 0]:.3f} m along the fingers")
+
+
+if len(sys.argv) > 1 and sys.argv[1] == '--hand':
+    import numpy as np
+    hand_extent()
+    sys.exit()
 from pathlib import Path
 import numpy as np
-W = Path(sys.argv[1]); sys.path[:0] = [str(W), str(W/'agentic/pilot_experiments2/experiment3'), str(W/'agentic/pilot_experiments2/experiment5'), str(W/'agentic/pilot_experiments2/experiment4')]
+W = Path(sys.argv[2] if sys.argv[1] == '--state' else sys.argv[1]); sys.path[:0] = [str(W), str(W/'agentic/pilot_experiments2/experiment3'), str(W/'agentic/pilot_experiments2/experiment5'), str(W/'agentic/pilot_experiments2/experiment4')]
 from kimodo_vla.agent.kinematic import KinematicPlanner, HitchClient, FROM_HITCH
 from kimodo_vla.core.types import G1_JOINT_NAMES
 from kimodo_vla.oracle.geometry import XmlFK
@@ -29,6 +75,48 @@ def sample(root, quat, joints):
 q = np.zeros(29); names = list(G1_JOINT_NAMES)
 for s in ('left', 'right'):
     q[names.index(f'{s}_hip_pitch_joint')], q[names.index(f'{s}_knee_joint')], q[names.index(f'{s}_ankle_pitch_joint')] = -.1, .3, -.2
+import time, hashlib
+class Loop: pass
+def run(dry, client):
+    """the reference's via/over/pre reaches executed one after another from the stance, with or without dry runs before each"""
+    yaw = 20.; box = {'name': 'box', 'position': [-0.6412+.16, -4.8, .85], 'yaw_deg': yaw, 'size': [.21]*3,
+                      'quat_wxyz': [np.cos(np.radians(yaw)/2), 0, 0, np.sin(np.radians(yaw)/2)]}
+    script = TaskScript('pp_box', **opts)
+    stance = script.final_stance({'robot': {'pelvis': [-1.5, -4.8, .78], 'heading_deg': 0.}, 'objects': [box, table]}, box)
+    planner = KinematicPlanner(W/'x', fk=FK, client=client); planner.hands = np.zeros(2); planner.heading = np.eye(3)
+    planner.plan_walk(sample([stance[0]-.1, stance[1], .784], [1, 0, 0, 0], q), {'root_xy': list(stance), 'yaw_deg': 0.})
+    world = np.asarray(client.plan(planner.log[-1]['message'])['world'])[-1]
+    s = sample(world[:3].tolist(), world[3:7].tolist(), world[7:][FROM_HITCH].tolist())
+    loop = Loop(); loop.planner = KinematicPlanner(W/'x', fk=FK, client=client); loop.history = [s]; loop.heading = np.eye(3); loop.hands = np.zeros(2); loop.run = W/'x'
+    w = waypoints(box['position'], box['quat_wxyz'], s['root_pos'][:2], script.grasp)
+    digests, times = [], []
+    o = {'robot': {'pelvis': s['root_pos'], 'heading_deg': 0.}, 'objects': [box]}
+    for key in ('via', 'pre'):
+        if dry:
+            g = grasp_geometry(o); t0 = time.perf_counter()
+            planner_check(loop, strip(g['contact']), 0.); planner_check(loop, strip(g['approach']), 0.)
+            times.append(time.perf_counter()-t0)
+        cmd = {'type': 'hand_pose', 'duration_s': 1.0, 'hands': {sd: pose(sd, w[key][k], w['rotation' if key != 'via' else 'via_rotation'][k]) for k, sd in enumerate(('left', 'right'))}}
+        info = loop.planner.start(cmd, {'history': loop.history, 'heading': loop.heading, 'hands': loop.hands, 'folder': W/'x', 'seed': 0, 'index': 0})
+        rows = loop.planner.queue
+        digests.append(hashlib.sha256(np.ascontiguousarray(rows).tobytes()).hexdigest()[:16])
+        # continue from the plan's last row as the next start (the reference the tracker would be on)
+        last = np.asarray(client.plan(loop.planner.log[-1]['message'])['world'])[-1]
+        loop.history = [sample(last[:3].tolist(), last[3:7].tolist(), last[7:][FROM_HITCH].tolist())]
+    return digests, times
+
+
+def state_main():
+    H = os.environ['HITCH_PYTHON']
+    a = run(False, HitchClient(H)); b = run(True, HitchClient(H))
+    c_client = HitchClient(H); run(True, c_client); c = run(False, c_client)   # same helper, after many earlier requests
+    print('no dry runs      ', a[0]); print('dry runs before  ', b[0]); print('same helper later', c[0])
+    print('identical:', a[0] == b[0] == c[0]); print('dry-run seconds per question (contact + approach):', [round(t, 2) for t in b[1]])
+
+
+if sys.argv[1] == '--state':
+    state_main()
+    sys.exit()
 rng = np.random.default_rng(int(sys.argv[2]) if len(sys.argv) > 2 else 0)
 rows = []
 class Loop: pass

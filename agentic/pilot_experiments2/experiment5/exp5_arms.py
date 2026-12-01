@@ -40,8 +40,9 @@ TOOL_NOTE = (
     'reach and the body shift the planner suggests when it would not. While the box is held, its place part gives: '
     'where the box\'s centre would rest on the middle of the target board, how far both wrists would have to move '
     'together to bring it there, the wrist positions after that move and whether the planner would accept them from '
-    'where the robot stands now, and for each hand the outward direction away from the box. The block only describes; '
-    'it commands nothing.')
+    'where the robot stands now, and for each hand the outward direction away from the box. After both hands have '
+    'opened, once the box has been lifted and is off the table, its place part gives only those outward directions. '
+    'The block only describes; it commands nothing.')
 
 REVERSE_NOTE = (
     'In this run the hand and arm targets are not yours. When you send a hand_pose command, its content is not used: '
@@ -65,15 +66,29 @@ class Carrying:
     """``carrying``: both hands closed and the box lifted (held: lifted_height_m above where it started, both hands
     closed) at some moment since they closed. Height alone does not do: the reference carries the box into the shelf
     with its centre about where it started on the table (the target board is lower than the table top)."""
-    lifted_since_close = False
+    lifted_since_close = lifted_once = False
 
     def update_carrying(self, observation):
         closed = hands(observation)
         if not all(closed):
             self.lifted_since_close = False
         elif self.held(observation):
-            self.lifted_since_close = True
+            self.lifted_since_close = self.lifted_once = True
         return self.lifted_since_close
+
+    def on_table(self, observation):
+        """The box's centre over the table's region and less than lifted_height_m above where it started."""
+        box, table = obj(observation, 'box'), obj(observation, 'table')
+        p = box['position']
+        return (table['min'][0] <= p[0] <= table['max'][0] and table['min'][1] <= p[1] <= table['max'][1]
+                and p[2]-self.rest_z < self.lifted_height_m)
+
+    def tool_state(self, observation):
+        if self.carrying(observation):
+            return 'carrying'
+        if not any(hands(observation)) and self.lifted_once and not self.on_table(observation):
+            return 'released'
+        return 'free'
 
     def carrying(self, observation):
         return all(hands(observation)) and self.lifted_since_close
@@ -93,7 +108,7 @@ class ToolCommander(Carrying, LadderCommander):
         return super().next(observation, image, error)
 
     def ask_model(self, observation, image, error):
-        block = tool_block(observation, self.carrying(observation), self.loop)
+        block = tool_block(observation, self.tool_state(observation), self.loop)
         self.log('tool block', time=observation.get('time_s'), block=block)
         shown = {**observation, 'geometry_tool': block,
                  'task': f"{observation.get('task', '')}\n{NOTES[1]}\n{TOOL_NOTE}"}
@@ -115,16 +130,9 @@ class ReverseCommander(Carrying, LadderCommander):
         self.step = 'reverse'
         self.pending = []              # the rest of the running segment: (phase, item)
         self.waypoints = None          # the last reach segment's waypoints (squeeze and lift use them, as the script)
-        self.lifted_once = False
         self.module = exp3_scripted
 
     # ---- the state ----------------------------------------------------------------------------
-    def on_table(self, observation):
-        box, table = obj(observation, 'box'), obj(observation, 'table')
-        p = box['position']
-        return (table['min'][0] <= p[0] <= table['max'][0] and table['min'][1] <= p[1] <= table['max'][1]
-                and p[2]-self.rest_z < self.lifted_height_m)
-
     def over_board(self, observation):
         p, layer = obj(observation, 'box')['position'], obj(observation, 'shelf_target_layer')
         return layer['min'][0] <= p[0] <= layer['max'][0] and layer['min'][1] <= p[1] <= layer['max'][1]
@@ -199,8 +207,7 @@ class ReverseCommander(Carrying, LadderCommander):
     def next(self, observation, image=None, error=None):
         if self.rest_z is None:
             self.rest_z = obj(observation, 'box')['position'][2]
-        if self.update_carrying(observation):
-            self.lifted_once = True
+        self.update_carrying(observation)
         last = observation.get('last_command') or {}
         if self.pending and last.get('status') == 'planner_refused':
             self.log('segment dropped: refused by the planner', phase=self.pending[0][0], error=last.get('error'),
@@ -257,7 +264,9 @@ class ToolFollower:
         wrists = observation['robot']['wrists']
         if self.stage == 'opened' and not any(closed):
             self.stage = 'end'
-            out = self.outward or {'left': [0, 0, 0], 'right': [0, 0, 0]}
+            out = (block.get('place') or {}).get('release_outward')     # the tool's, after the opening
+            if out is None:
+                return None
             return {'type': 'hand_pose', 'duration_s': 1.0, 'hands': {
                 s: {'position': (np.asarray(wrists[s]['position'])+self.out_m*np.asarray(out[s])).tolist()} for s in ('left', 'right')}}
         if 'grasp' in block and not any(closed):
@@ -283,7 +292,6 @@ class ToolFollower:
             return {'type': 'hand_pose', 'duration_s': 2.0, 'hands': {s: {'position': p['wrists_after_move'][s]} for s in ('left', 'right')}}
         if all(closed) and self.stage == 'placed':
             self.stage = 'opened'
-            self.outward = (block.get('place') or {}).get('release_outward')
             return {'type': 'hand', 'left': 'open', 'right': 'open'}
         return None
 

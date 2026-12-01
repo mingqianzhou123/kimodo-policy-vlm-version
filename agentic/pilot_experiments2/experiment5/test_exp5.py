@@ -105,9 +105,10 @@ def test_place_geometry():
 def test_tool_block_parts():
     from exp5_tool import tool_block
     t4 = toy()
-    held, free = tool_block(t4.OBS0, True), tool_block(t4.OBS0, False)
+    held, free, released = (tool_block(t4.OBS0, s) for s in ('carrying', 'free', 'released'))
     assert set(held) == {'place'} and held['place']['planner_would_accept_wrists_after_move'] is None
     assert set(free) == {'grasp'} and free['grasp']['planner_would_accept'] is None
+    assert released == {'place': {'release_outward': held['place']['release_outward']}}
     json.dumps(free)
 
 
@@ -188,9 +189,15 @@ def test_tool_arm_is_step_1_plus_the_block():
     assert all(o['task'] == f"{t4.OBS0['task']}\n{NOTES[1]}\n{TOOL_NOTE}" for o in seen)
     parts = [next(iter(o['geometry_tool'])) for o in seen]
     assert parts[:3] == ['grasp']*3 and 'place' in parts
+    # after the model opened the hands on the board: only the outward directions (the follower moves out along them)
+    opened = [o for o in seen if all(o['robot']['hands'][s] == 'open' for s in ('left', 'right'))
+              and box_of(o)['position'][2] < .8]
+    assert opened and all(o['geometry_tool'] == {'place': {'release_outward': o['geometry_tool']['place']['release_outward']}}
+                          for o in opened)
     model = [r for r in records if r['ladder']['source'] == 'model']
     assert [r['command']['type'] for r in model][:3] == ['hand_pose', 'hand_pose', 'hand']
     assert all(r['ladder']['arm'] == 'tool' for r in model) and not any(r.get('not_executed') for r in records)
+    assert records[-1]['command']['type'] == 'done' and [r['command']['type'] for r in model][-3:] == ['hand', 'hand_pose', 'done']
     # the reference's part is step 1's: its records are budget-exempt and the approach is the reference's own walk
     plain = t4.World()
     t4.run(t4.reference(), plain)
@@ -283,7 +290,7 @@ def test_done_tail(tmp_path, tail):
     assert summary['end_reason'] == 'commander_done' and len(commander.seen) == 2      # never asked after done
     if tail is None:
         assert 'done_time' not in summary and not (tmp_path/'loop'/'done.json').exists()
-        assert summary['budgets']['done_tail_s'] is None
+        assert 'done_tail_s' not in summary['budgets']           # logged budgets exactly as before
     else:
         done = json.loads((tmp_path/'loop'/'done.json').read_text())['done_time']
         assert summary['done_time'] == done and summary['time'] == pytest.approx(done+tail, abs=.021)

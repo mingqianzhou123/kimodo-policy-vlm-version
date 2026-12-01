@@ -15,11 +15,12 @@ hands travel above the box, the clearance above the board) or its order of actio
                from the wrist axis on the palm side) is at the face; direction = the way in (minus the outward normal).
     planner    for the contact poses and for the approach poses (both hands, one hand_pose each): would the planner
                accept it now, from where the robot stands (``planner_check``)
-  place (while the box is held: both hands closed, box lifted_height_m above where it started)
+  place (while the box is carried: both hands closed and the box lifted since they closed)
     box_target           the box's centre resting on the middle of the target board (the board's own turned rectangle)
     move_both_wrists_by  box_target - box centre now: the one move of both wrists that would bring it there
     wrists_after_move    the two wrist positions after that move, and the planner's answer for them
     release_outward      per hand, the horizontal direction away from the box along the line between the wrists
+  place after the release (both hands open, the box lifted earlier and no longer on the table): release_outward only
 
 ``planner_check`` runs the loop's own planner on a hand_pose (the same code path, retries and leaning as when it is
 executed) and puts the planner back as it was: no motion, nothing logged as a command. Its answer is HITCH's: accepted
@@ -36,9 +37,10 @@ import numpy as np
 # the point HITCH plans palms with (kimodo_vla/agent/hitch_server.py).
 PALM_ALONG_M = 0.090
 PALM_OUT_M = 0.017
-# The open Dex3 thumb reaches this far from the wrist axis on the palm side (agentic/configs/grasp-loop.json,
-# policy.thumb_reach_m, the first batch's hand geometry).
-THUMB_REACH_M = 0.077
+# The open Dex3 hand reaches this far from the wrist axis on the palm side: the tip of the thumb's last link, 11.41 cm,
+# 6.2 cm along the fingers (HITCH's Dex3 model with every finger joint at its open angle, HANDS['dex3'].hold; measured
+# with ``exp5_offline_check.py --hand``). Nothing else of the hand sticks out that far on that side.
+THUMB_REACH_M = 0.114
 CHECK_DURATION_S = 1.5    # the command format's default hand_pose duration (DEFAULT_LIMITS hand_default_duration_s)
 
 
@@ -178,10 +180,14 @@ def strip(poses, keys=('position', 'palm', 'fingers')):
     return {side: {k: p[k] for k in keys} for side, p in poses.items()}
 
 
-def tool_block(observation, held, loop=None):
-    """The block put into the observation (key ``geometry_tool``)."""
+def tool_block(observation, state, loop=None):
+    """The block put into the observation (key ``geometry_tool``). ``state``: 'free' (the box not carried; the grasp
+    part), 'carrying' (the place part) or 'released' (hands open after the box was lifted, off the table: only the
+    outward directions)."""
     heading = observation['robot']['heading_deg']
-    if not held:
+    if state == 'released':
+        return {'place': {'release_outward': place_geometry(observation)['release_outward']}}
+    if state == 'free':
         g = grasp_geometry(observation)
         planner = None
         if loop is not None:

@@ -35,8 +35,8 @@ from .planner import end_states, hold_rows
 from .state import body_state, hands_closed
 
 BUDGETS = {'max_commands': 40, 'max_commander_calls': 60, 'max_refused_in_row': 3, 'max_episode_s': None,
-           'start_hold_s': .6, 'capture_hold_steps': 5,
-           'done_tail_s': None}
+           'start_hold_s': .6, 'capture_hold_steps': 5}
+# not in BUDGETS on purpose: with the tail off, the logged budgets stay exactly as before (experiment 4's runs)
 
 
 def errors(command, target, state):
@@ -142,7 +142,7 @@ class CommandLoopPolicy:
 
     def end(self, reason, obs):
         self.ended = reason
-        tail = {} if self.done_at is None else {'done_time': self.done_at, 'done_tail_s': self.budgets['done_tail_s']}
+        tail = {} if self.done_at is None else {'done_time': self.done_at, 'done_tail_s': self.budgets.get('done_tail_s')}
         self.log.summary({'end_reason': reason, 'time': obs['time'], 'commands': self.index, 'commander_calls': self.calls,
                           'budgets': self.budgets, 'hands_closed': hands_closed(obs), **tail})
 
@@ -280,7 +280,7 @@ class CommandLoopPolicy:
         if command['type'] == 'done':
             if self.budgets.get('done_tail_s'):
                 self.done_at, self.tail_until = obs['time'], obs['time']+float(self.budgets['done_tail_s'])
-                self.log.write('done.json', {'done_time': self.done_at, 'done_tail_s': self.budgets['done_tail_s'],
+                self.log.write('done.json', {'done_time': self.done_at, 'done_tail_s': self.budgets.get('done_tail_s'),
                                              'call': call})
                 count = int(np.clip(round(float(self.budgets['done_tail_s'])*50), 1, 25))
                 return self.respond(obs, hold_rows(obs, self.heading, count, self.hands))
