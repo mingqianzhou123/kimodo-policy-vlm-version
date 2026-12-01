@@ -287,3 +287,24 @@ def test_done_tail(tmp_path, tail):
     else:
         done = json.loads((tmp_path/'loop'/'done.json').read_text())['done_time']
         assert summary['done_time'] == done and summary['time'] == pytest.approx(done+tail, abs=.021)
+
+
+# ---- the analysis' readings ---------------------------------------------------------------------------
+def test_staged_readouts_and_cut():
+    from exp5_analysis import cut_at, staged
+    layer = {'name': 'shelf_target_layer', 'min': [-3., -4., .65], 'max': [-2., -3., .65]}
+    box = lambda x, y, z: {'name': 'box', 'position': [x, y, z]}
+    step = lambda t, closed, b: {'time': t, 'hands_closed': closed, 'objects': [b]}
+    steps = [step(0., [False, False], box(0, 0, .85)), step(1., [True, True], box(0, 0, .87)),
+             step(2., [True, True], box(0, 0, .91)),                  # lifted 6 cm with both hands closed
+             step(3., [True, True], box(-2.5, -3.5, .85)),            # carried in over the board, as high as at the start
+             step(4., [False, False], box(-2.5, -3.5, .75))]
+    episode = {'scene': {'objects': [box(0, 0, .85), layer]}, 'steps': steps, 'commands': [{'time': 0.}, {'time': 3.5}],
+               'episode': {'success': True}}
+    assert staged(episode, .05) == (True, True)
+    early = cut_at(episode, 2.)
+    assert staged(early, .05) == (True, False) and len(early['commands']) == 1 and early['episode'] is None
+    opened = copy.deepcopy(episode)
+    opened['steps'][2]['hands_closed'] = [True, False]                # a hand opened before the box went in
+    opened['steps'][3]['hands_closed'] = [True, True]
+    assert staged(opened, .05) == (False, False)
