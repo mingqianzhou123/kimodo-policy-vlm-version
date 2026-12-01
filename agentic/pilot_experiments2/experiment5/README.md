@@ -153,7 +153,45 @@ In this run the hand and arm targets are not yours. When you send a hand_pose co
 
 ## 几何工具的规格
 
-（开发中，冻结后写在这里：给模型看的块的字段、每个字段怎么算、加的那段提示词全文、规划器检查的结果、开发用时、提交号。）
+**状态：草稿，没有冻结。** 冻结前还差开发布局上的规划器检查（要开发机；2026-12-01 开发机一直在排队，没做成）。检查通过后在这里写冻结提交号，之后只测不调。
+
+代码：`exp5_tool.py`（几何和规划器检查）、`exp5_arms.py`（`ToolCommander`：第 1 级 + 这一块 + 一段说明）。
+
+#### 给模型看的块（观测里的 `geometry_tool`，每次问模型时现算）
+
+箱子还没拿着时（“拿着”的定义见上面分段读数）只有 `grasp`，拿着时只有 `place`。
+
+| 字段 | 内容 | 怎么算 |
+|---|---|---|
+| `grasp.faces.left/right` | 要夹的两个面：面中心 `centre`、朝外方向 `outward` | 箱子三根轴里取最水平的两根，其中和机器人左右方向最接近的那根定这一对面；朝机器人左边的那个面归左手。面中心 = 箱子中心 + 朝外方向 × 半边长 |
+| `grasp.contact.left/right` | 贴上去时的手腕位姿：`position`、`palm`、`fingers`（指令格式） | 掌心朝箱子里（= −朝外方向）；手指沿面、取箱子另一根水平轴、指向离开机器人的方向；手掌中心落在面中心。手腕 = 面中心 − 0.090 m × 手指方向 + 0.017 m × 朝外方向（Dex3 手掌中心在手腕坐标里的位置，HITCH `wbc/robot/hands.py`，就是规划器算手掌用的那一点） |
+| `grasp.approach.left/right` | 贴上去之前的预备点：同样的朝向，`position` 沿朝外方向往外挪，`direction_in` = 往里的方向 | 往外挪到张开的拇指刚好在面上：手腕离面 0.077 m（第一批的手部尺寸 `thumb_reach_m`，张开的拇指在掌心一侧离手腕轴的距离），即比贴合位姿再往外 0.060 m |
+| `grasp.planner_would_accept.contact / approach` | 规划器现在（从机器人站的地方）接不接两手同时去贴合位姿 / 预备点的一条 `hand_pose` | 见下面“规划器接不接” |
+| `place.box_target` | 箱子放好时的中心 | 目标层板转过的矩形的中心（`oriented.center`），高度 = 层板顶面 + 箱子半边长 |
+| `place.move_both_wrists_by` | 两只手腕要一起挪多少 | `box_target` − 箱子中心现在的位置 |
+| `place.wrists_after_move` | 挪完以后两只手腕的位置 | 现在的手腕位置 + 上一行 |
+| `place.planner_would_accept_wrists_after_move` | 规划器现在接不接把两只手腕挪到上一行（朝向不变） | 同下 |
+| `place.release_outward.left/right` | 手撤开的朝外方向 | 两只手腕连线的水平方向，左手朝左手那边、右手相反 |
+
+不给的东西（用户定）：参考脚本里调出来的数（夹紧 2.5 cm、抬高 22 cm、张手前撤开 6 cm、先抬高 10 cm 再下去、层板上方留的间隙）和动作顺序。块里没有任何一个距离或高度是从参考脚本的选项来的，只用了箱子位姿和尺寸、目标层板的位姿、手的两个固定尺寸；有一条测试检查 `exp5_tool.py` 里不出现这些选项的名字。
+
+#### 规划器接不接
+
+- 用这一回合正在用的那个规划器（HITCH），按执行时同样的代码走一遍（`KinematicPlanner.start`：太短就按它要的时长再规划、被拒就按前倾 10°、20° 再试），从当前的参考姿态出发；走完把规划器原样放回去，身体不动、不记成指令。时长取指令格式的默认 1.5 s。
+- 回答：`accepted`（真 / 假）；要前倾才接时 `with_torso_lean_deg`；不接时 `reason`（规划器的原话，去掉明细）、`reason_code`（例如 `HAND_REACH_LIMIT` 够不着、`HAND_POSE_UNREACHABLE` 手臂做不到这个姿态）、`beyond_arm_reach_m`（每只手的目标离肩膀的距离减手臂半径，HITCH 自己的够得着检查；负数 = 够得着）、`planner_suggests_body_shift_m`（HITCH 自己给出的身体平移建议，换到机器人的前 / 左方向，它给了才有）。
+- 每次问模型都算一次（拿着以前两次，拿着以后一次）；工具组里站位归参考，模型不能自己走，这些回答照样给（规划器的原话不改）。
+
+#### 加的那段提示词（在第 1 级那段说明后面另起一行）
+
+```text
+Each observation also has a block geometry_tool, computed by the system from the box's pose and size and the fixed size of the robot's hand. While the box is not held, its grasp part gives: the two faces of the box to hold (centre and outward direction of each; the left hand's face is the one toward the robot's left); for each hand, the wrist position, palm and finger directions with which the palm lies flat on the middle of its face (contact); for each hand, the same pose moved straight out from its face until the open thumb is at the face, and the direction in toward the face (approach); and whether the motion planner would accept a hand_pose to the contact poses and to the approach poses from where the robot stands now, with its reason, how far each target is beyond the arm's reach and the body shift the planner suggests when it would not. While the box is held, its place part gives: where the box's centre would rest on the middle of the target board, how far both wrists would have to move together to bring it there, the wrist positions after that move and whether the planner would accept them from where the robot stands now, and for each hand the outward direction away from the box. The block only describes; it commands nothing.
+```
+
+#### 开发和检查
+
+- 开发用时（上限 1 天）：2026-12-01 约 19:20 开始写工具（+08，Mac 上）；到写这一稿为止约 0.5 小时。开发机上的检查还没做。
+- 离线近似检查（不是冻结前的检查，只用来尽早看设计行不行）：Mac 上装了 HITCH（只装规划要用的包），在 46 个合成的箱子位姿（桌边后 0.12–0.20 m、任务的横向范围、转 ±45°，不是评测回合）上，参考的抓取站位、身体用 HITCH 从站位后 0.1 m 走过来的姿态（手在走路位置），问规划器接不接：贴合位姿 46/46 接，预备点 45/46 接（不接的那个箱子转了 −43.5°，左手预备点超出手臂 2.7 cm），参考自己的 `pre` 位姿 46/46 接。脚本 `exp5_offline_check.py`。近似之处：没有跟踪器、没有站稳的过程、起始姿态不是仿真里的实际姿态。
+- 冻结前的检查（要做）：开发布局 90000 系列上跑 `tool_check`（参考走到站位，替身脚本 `ToolFollower` 只照工具的预备点、贴合位姿伸手，再合手、抬起、按工具的挪动放置、张手、按朝外方向撤手；不带模型），看 ① 照工具伸手规划器肯接；② 工具当时说的“接 / 不接”和实际执行是否一致（`exp5_analysis.py --tool-check`）。另跑 `reverse_check`（参考策略当反向组的模型）把反向组的交接从头跑通。
 
 内容（用户 2026-12-01 定）：由箱子位姿、尺寸和机器人手的固定尺寸算出，每次提问时放进观测——该夹哪两个面；每只手贴上去时的手腕位置、掌心和手指方向（按指令格式）；贴上去之前在面外侧的预备点（接近方向）；这些点从当前站位规划器接不接、差多少；放置时箱子该落在层板上哪里、两只手腕要一起挪多少、手撤开的朝外方向。
 

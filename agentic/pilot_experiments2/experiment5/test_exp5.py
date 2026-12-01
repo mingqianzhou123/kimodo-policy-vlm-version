@@ -308,3 +308,10 @@ def test_staged_readouts_and_cut():
     opened['steps'][2]['hands_closed'] = [True, False]                # a hand opened before the box went in
     opened['steps'][3]['hands_closed'] = [True, True]
     assert staged(opened, .05) == (False, False)
+
+
+def test_readme_prompt_paragraphs_are_the_code_s():
+    from exp5_arms import REVERSE_NOTE, TOOL_NOTE
+    text = (HERE/'README.md').read_text()
+    blocks = [b.split('```', 1)[0].strip() for b in text.split('```text\n')[1:]]
+    assert REVERSE_NOTE in blocks and TOOL_NOTE in blocks
