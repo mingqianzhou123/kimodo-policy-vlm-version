@@ -1,0 +1,289 @@
+"""Experiment 5, offline: the geometry tool, the tool arm and the reverse arm in experiment 4's toy world, the planner
+check against a stand-in HITCH client, and the loop's done tail. No simulator, no model."""
+import copy
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from kimodo_vla.agent.commander import ScriptedCommander, load_config
+from kimodo_vla.agent.commands import validate, wrist_rotation
+
+HERE = Path(__file__).resolve().parent
+CONFIG = HERE/'exp5_harness.json'
+
+
+def toy():
+    import test_exp4_ladder as t4
+    return t4
+
+
+def box_of(o):
+    return next(x for x in o['objects'] if x['name'] == 'box')
+
+
+def with_box(yaw_deg, heading_deg=0.):
+    t4 = toy()
+    o = copy.deepcopy(t4.OBS0)
+    half = np.radians(yaw_deg)/2
+    box_of(o)['quat_wxyz'] = [float(np.cos(half)), 0., 0., float(np.sin(half))]
+    box_of(o)['yaw_deg'] = yaw_deg
+    o['robot']['heading_deg'] = heading_deg
+    return o
+
+
+# ---- configuration ------------------------------------------------------------------------------
+def test_config_extends_experiment_4():
+    config = load_config(CONFIG)
+    base = load_config(HERE.parent/'experiment4'/'exp4_harness.json')
+    for key in ('budgets', 'limits', 'tasks', 'planner'):
+        assert config[key] == base[key]
+    assert {k: v for k, v in config['commanders'].items() if k in base['commanders']} == base['commanders']
+    new = {k: v for k, v in config['commanders'].items() if k not in base['commanders']}
+    assert sorted(new) == ['reference_as_model', 'reverse_check', 'reverse_gem', 'reverse_q27', 'tool_check',
+                           'tool_follower', 'tool_gem', 'tool_q27']
+    assert config['commanders']['reference_as_model']['options'] == base['commanders']['scripted_hitch_main2']['options']
+    for arm in ('tool', 'reverse'):
+        gem, q27 = dict(new[f'{arm}_gem']), dict(new[f'{arm}_q27'])
+        assert gem.pop('vlm') == 'gemini' and q27.pop('vlm') == 'qwen38_27b'
+        gem.pop('_about'), q27.pop('_about')
+        assert gem == q27 and gem['arm'] == arm and gem['reference'] == 'scripted_hitch_main2'
+        assert gem['planner'] == {'name': 'hitch'} and 'attach_box' not in gem     # no wrist feedback, no attach
+
+
+# ---- the tool's geometry ------------------------------------------------------------------------
+@pytest.mark.parametrize('yaw, heading', [(0., 0.), (22.878, -0.4467), (-30., 10.), (80., 0.)])
+def test_grasp_geometry(yaw, heading):
+    from exp5_tool import PALM_ALONG_M, PALM_OUT_M, THUMB_REACH_M, grasp_geometry
+    o = with_box(yaw, heading)
+    g = grasp_geometry(o)
+    centre = np.asarray(box_of(o)['position'])
+    h = np.radians(heading)
+    left, ahead = np.array([-np.sin(h), np.cos(h), 0.]), np.array([np.cos(h), np.sin(h), 0.])
+    for side, sign in (('left', 1.), ('right', -1.)):
+        face, contact, approach = g['faces'][side], g['contact'][side], g['approach'][side]
+        out = np.asarray(face['outward'])
+        assert sign*out @ left > .7                                 # the hand's face is on its own side (|yaw| <= 45 off)
+        assert np.linalg.norm(np.asarray(face['centre'])-centre) == pytest.approx(.105)
+        fingers, palm = np.asarray(contact['fingers']), np.asarray(contact['palm'])
+        assert palm @ out == pytest.approx(-1.) and abs(fingers @ out) < 1e-9 and fingers @ ahead > 0
+        # the planner's palm point (HITCH: 9.0 cm along the fingers, 1.7 cm on the palm side) is the face's centre
+        R = wrist_rotation(side, palm, fingers)
+        palm_point = np.asarray(contact['position'])+R@np.array([PALM_ALONG_M, -PALM_OUT_M if side == 'left' else PALM_OUT_M, 0.])
+        assert np.allclose(palm_point, face['centre'], atol=1e-9)
+        assert np.allclose(np.asarray(approach['position'])-np.asarray(contact['position']), (THUMB_REACH_M-PALM_OUT_M)*out)
+        assert np.allclose(approach['direction_in'], -out)
+    command = {'type': 'hand_pose', 'duration_s': 1.5, 'hands': {s: g['contact'][s] for s in ('left', 'right')}}
+    validate(command)          # a valid command as it stands (palm 90 deg off fingers); the robot is still at its start here
+
+
+def test_no_tuned_numbers_in_the_tool():
+    text = (HERE/'exp5_tool.py').read_text()
+    for name in ('squeeze_m', 'lift_m', 'over_m', 'loosen_', 'tuck_m', 'place_clearance', 'place_depth', 'wrist_pitch_down'):
+        assert name not in text
+
+
+def test_place_geometry():
+    from exp5_tool import place_geometry
+    t4 = toy()
+    o = copy.deepcopy(t4.OBS0)
+    box_of(o)['position'] = [-2.3, -3.3, 1.0]
+    g = place_geometry(o)
+    layer = next(x for x in o['objects'] if x['name'] == 'shelf_target_layer')
+    assert g['box_target'][:2] == pytest.approx(layer['oriented']['center'][:2])
+    assert g['box_target'][2] == pytest.approx(layer['max'][2]+.105)
+    move = np.asarray(g['move_both_wrists_by'])
+    assert np.allclose(move, np.asarray(g['box_target'])-[-2.3, -3.3, 1.0])
+    w = o['robot']['wrists']
+    assert np.allclose(g['wrists_after_move']['left'], np.asarray(w['left']['position'])+move)
+    out = np.asarray(g['release_outward']['left'])
+    assert out[2] == 0 and np.linalg.norm(out) == pytest.approx(1.) and np.allclose(g['release_outward']['right'], -out)
+    assert out @ (np.asarray(w['left']['position'])-np.asarray(w['right']['position'])) > 0
+
+
+def test_tool_block_parts():
+    from exp5_tool import tool_block
+    t4 = toy()
+    held, free = tool_block(t4.OBS0, True), tool_block(t4.OBS0, False)
+    assert set(held) == {'place'} and held['place']['planner_would_accept_wrists_after_move'] is None
+    assert set(free) == {'grasp'} and free['grasp']['planner_would_accept'] is None
+    json.dumps(free)
+
+
+# ---- the planner check ----------------------------------------------------------------------------
+class FakeClient:
+    """Refuses requests without a torso lean when ``refuse_upright``; refuses everything when ``refuse_all``."""
+
+    def __init__(self, obs, refuse_upright=False, refuse_all=False):
+        self.obs, self.refuse_upright, self.refuse_all, self.messages = obs, refuse_upright, refuse_all, []
+
+    def plan(self, message):
+        self.messages.append(message)
+        lean = (message['request'].get('torso') or {}).get('pitch_deg', 0)
+        if self.refuse_all or (self.refuse_upright and not lean):
+            return {'ok': False, 'code': 'PLAN_REJECTED', 'error': 'A palm target is farther from its shoulder than the arm reaches.',
+                    'details': {'reason': 'HAND_REACH_LIMIT', 'arms': {'left': {'distance_m': .61, 'absolute_radius_m': .55},
+                                                                        'right': {'distance_m': .50, 'absolute_radius_m': .55}},
+                                'suggestion': {'translation_O_m': [.08, -.02, 0.]}}}
+        world = np.tile(np.r_[self.obs['root_pos'], self.obs['root_quat'], np.zeros(29)], (6, 1))
+        return {'ok': True, 'passed': True, 'world': world.tolist(), 'end_torso': [lean, 0]}
+
+
+def stand_in_loop(tmp_path, client):
+    from kimodo_vla.agent.kinematic import KinematicPlanner
+    from test_exp3_loop import FK, sample, standing
+    q, root = standing()
+    obs = sample(1., q, root)
+    planner = KinematicPlanner(tmp_path, fk=FK, client=client)
+
+    class Loop:
+        pass
+    loop = Loop()
+    loop.planner, loop.history, loop.heading, loop.hands, loop.run = planner, [obs], np.eye(3), np.zeros(2), tmp_path
+    return loop, obs
+
+
+@pytest.mark.parametrize('case', ['accepted', 'lean', 'refused'])
+def test_planner_check_answers_and_leaves_the_planner_as_it_was(tmp_path, case):
+    from exp5_tool import planner_check
+    loop, obs = stand_in_loop(tmp_path, None)
+    client = FakeClient(obs, refuse_upright=case == 'lean', refuse_all=case == 'refused')
+    loop.planner.client = client
+    loop.planner.torso, loop.planner.queue = (5, 0), 'queued'
+    before = {k: (v.copy() if isinstance(v, (list, dict)) else v) for k, v in loop.planner.__dict__.items()}
+    target = (np.asarray(obs['wrist_pos'][0])+[.1, 0, 0]).tolist()
+    answer = planner_check(loop, {'left': {'position': target}}, heading_deg=90.)
+    assert loop.planner.torso == (5, 0) and loop.planner.queue == 'queued' and loop.planner.log == []
+    assert set(loop.planner.__dict__) == set(before) and loop.planner.client is client
+    if case == 'accepted':
+        assert answer == {'accepted': True}
+    elif case == 'lean':
+        assert answer == {'accepted': True, 'with_torso_lean_deg': 10}
+    else:
+        assert answer['accepted'] is False and answer['reason_code'] == 'HAND_REACH_LIMIT'
+        assert answer['beyond_arm_reach_m'] == pytest.approx({'left': .06, 'right': -.05})
+        # O is the reference heading (0 here): +x 8 cm, -y 2 cm; the robot faces +y (heading 90): back 2 cm... in its frame
+        shift = answer['planner_suggests_body_shift_m']
+        assert shift['forward'] == pytest.approx(-.02) and shift['left'] == pytest.approx(-.08)
+        assert answer['reason'].startswith('HITCH refused: PLAN_REJECTED')
+
+
+# ---- the tool arm in the toy world ------------------------------------------------------------------
+def test_tool_arm_is_step_1_plus_the_block():
+    from exp4_ladder import NOTES
+    from exp5_arms import TOOL_NOTE, ToolCommander, ToolFollower
+    t4 = toy()
+    seen = []
+
+    class Watch(ScriptedCommander):
+        def next(self, observation, image=None, error=None):
+            seen.append(observation)
+            return super().next(observation, image, error)
+    commander = ToolCommander(Watch(ToolFollower()), t4.reference(), .05)
+    world = t4.World()
+    records = t4.run(commander, world)
+    assert world.box()['position'][2] == pytest.approx(.6477+.105)       # placed in the toy world
+    assert all('geometry_tool' in o for o in seen)
+    assert all(o['task'] == f"{t4.OBS0['task']}\n{NOTES[1]}\n{TOOL_NOTE}" for o in seen)
+    parts = [next(iter(o['geometry_tool'])) for o in seen]
+    assert parts[:3] == ['grasp']*3 and 'place' in parts
+    model = [r for r in records if r['ladder']['source'] == 'model']
+    assert [r['command']['type'] for r in model][:3] == ['hand_pose', 'hand_pose', 'hand']
+    assert all(r['ladder']['arm'] == 'tool' for r in model) and not any(r.get('not_executed') for r in records)
+    # the reference's part is step 1's: its records are budget-exempt and the approach is the reference's own walk
+    plain = t4.World()
+    t4.run(t4.reference(), plain)
+    approach = t4.executed(plain)[:t4.executed(plain).index('hand_pose')]
+    assert [(r['ladder']['source'], r['command']['type']) for r in records[:len(approach)]] == [('reference', c) for c in approach]
+
+
+def test_tool_arm_blocks_a_walk_as_step_1():
+    from exp5_arms import ToolCommander
+    t4 = toy()
+    model = t4.Model(lambda o, n: {'type': 'walk', 'forward_m': .3, 'left_m': 0.} if n == 1 else {'type': 'done'})
+    records = t4.run(ToolCommander(model, t4.reference(), .05), t4.World())
+    assert [r.get('not_executed') is not None for r in records if r['ladder']['source'] == 'model'] == [True, False]
+
+
+# ---- the reverse arm in the toy world ------------------------------------------------------------------
+def reference_as_model():
+    from exp5_arms import ReferenceAsModel
+    config = load_config(CONFIG)
+    spec = config['commanders']['reference_as_model']
+    return ScriptedCommander(ReferenceAsModel(**spec['options']), config['limits'])
+
+
+def test_reverse_arm_with_the_reference_as_its_model():
+    from exp5_arms import REVERSE_NOTE, ReverseCommander
+    t4 = toy()
+    commander = ReverseCommander(reference_as_model(), t4.reference(), .05)
+    world = t4.World()
+    records = t4.run(commander, world)
+    assert world.box()['position'][2] == pytest.approx(.6477+.105)
+    triggers = [r['ladder']['trigger'] for r in records if r['ladder'].get('trigger')]
+    assert triggers[:2] == ['reach', 'grip'] and triggers[-2:] == ['set_down', 'release'] and set(triggers[2:-2]) == {'insert'}
+    model = [r for r in records if r['ladder']['source'] == 'model']
+    assert not any(r.get('budget_exempt') for r in model)
+    assert all(r.get('budget_exempt') for r in records if r['ladder']['source'] == 'reference')
+    # every hand_pose the model sent was a trigger; walks, turns and toggles were its own
+    assert all(r['ladder'].get('trigger') for r in model if r['command']['type'] == 'hand_pose')
+    assert {r['command']['type'] for r in model} >= {'walk', 'turn', 'hand', 'hand_pose', 'done'}
+    # the reach segment is the reference's via, over, pre: one trigger + two exempt commands
+    first = next(i for i, r in enumerate(records) if r['ladder'].get('trigger') == 'reach')
+    assert [r['ladder']['source'] for r in records[first:first+3]] == ['model', 'reference', 'reference']
+    plain = t4.World()
+    ref = t4.run(t4.reference(), plain)
+    poses = [r['command'] for r in ref if r['command']['type'] == 'hand_pose'][:3]
+    assert [r['command'] for r in records[first:first+3]] == poses       # same stance here, so the same targets
+
+
+def test_reverse_arm_note_and_not_executed():
+    from exp5_arms import REVERSE_NOTE, REVERSE_REASONS, ReverseCommander
+    t4 = toy()
+    replies = iter([{'type': 'hand', 'left': 'close'},                          # one hand closed: mixed
+                    {'type': 'hand_pose', 'duration_s': 1., 'hands': {'left': {'position': [-1.3, -4.9, .9]}}},
+                    {'type': 'done'}])
+    model = t4.Model(lambda o, n: next(replies))
+    records = t4.run(ReverseCommander(model, t4.reference(), .05), t4.World())
+    assert model.seen[0][0]['task'] == f"{t4.OBS0['task']}\n{REVERSE_NOTE}"
+    assert records[1]['not_executed'] == REVERSE_REASONS['mixed'] and records[1]['ladder']['trigger'] == 'mixed'
+    assert model.seen[2][1] == f"not executed: {REVERSE_REASONS['mixed']}"
+
+
+def test_reverse_arm_refused_reference_command_drops_its_segment():
+    from exp5_arms import ReverseCommander
+    t4 = toy()
+    replies = iter([{'type': 'hand_pose', 'duration_s': 1., 'hands': {'left': {'position': [-1.3, -4.9, .9]}}},
+                    {'type': 'done'}])
+    model = t4.Model(lambda o, n: next(replies))
+    commander = ReverseCommander(model, t4.reference(), .05)
+    o = copy.deepcopy(t4.OBS0)
+    first = commander.next(o)
+    assert first['ladder']['trigger'] == 'reach' and len(commander.pending) == 2
+    o['last_command'] = {'command': first['command'], 'status': 'planner_refused', 'error': 'HITCH refused: ...'}
+    second = commander.next(o, None, 'planner_refused: HITCH refused: ...')
+    assert second['ladder']['source'] == 'model' and commander.pending == []
+    assert model.seen[1][1] == 'planner_refused: HITCH refused: ...'      # the planner's words go back to the model
+
+
+# ---- the loop's done tail ----------------------------------------------------------------------------
+@pytest.mark.parametrize('tail', [None, 1.0])
+def test_done_tail(tmp_path, tail):
+    from test_exp3_loop import FK, ListCommander, StandInPlanner, drive
+    from kimodo_vla.agent.episode_log import load_episode
+    from kimodo_vla.agent.loop import CommandLoopPolicy
+    commander = ListCommander([{'type': 'turn', 'left_deg': 10}, {'type': 'done'}])
+    budgets = {} if tail is None else {'done_tail_s': tail}
+    policy = CommandLoopPolicy(None, None, tmp_path, config={'budgets': budgets}, task_text='t', planner=StandInPlanner(),
+                               commander=commander, fk=FK)
+    drive(policy, steps=400)
+    episode = load_episode(tmp_path)
+    summary = episode['summary']
+    assert summary['end_reason'] == 'commander_done' and len(commander.seen) == 2      # never asked after done
+    if tail is None:
+        assert 'done_time' not in summary and not (tmp_path/'loop'/'done.json').exists()
+        assert summary['budgets']['done_tail_s'] is None
+    else:
+        done = json.loads((tmp_path/'loop'/'done.json').read_text())['done_time']
+        assert summary['done_time'] == done and summary['time'] == pytest.approx(done+tail, abs=.021)

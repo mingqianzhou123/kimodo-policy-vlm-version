@@ -1,0 +1,195 @@
+"""Experiment 5's geometry tool for P&PBox: what the box's pose and size and the hand's fixed size say about where the
+hands can go, and whether the motion planner would accept it from where the robot stands.
+
+Everything is computed from the observation the model already gets (ground truth) and two fixed sizes of the Dex3 hand;
+nothing here comes from the reference script's tuned numbers (squeeze, lift height, loosening distance, the height the
+hands travel above the box, the clearance above the board) or its order of actions.
+
+  grasp (while the box is not held)
+    faces      the two faces to hold: of the box's two horizontal axes, the one closest to the robot's left-right
+               line; the left hand's face is the one toward the robot's left. Centre and outward normal of each.
+    contact    per hand, the wrist pose (command format: position, palm, fingers) with the palm's centre on the middle
+               of its face, the palm facing into the box, the fingers along the face (the box's other horizontal axis),
+               pointing away from the robot. Wrist = palm point - PALM_ALONG_M * fingers + PALM_OUT_M * outward.
+    approach   per hand, the same pose moved straight out along the face's normal until the open thumb (THUMB_REACH_M
+               from the wrist axis on the palm side) is at the face; direction = the way in (minus the outward normal).
+    planner    for the contact poses and for the approach poses (both hands, one hand_pose each): would the planner
+               accept it now, from where the robot stands (``planner_check``)
+  place (while the box is held: both hands closed, box lifted_height_m above where it started)
+    box_target           the box's centre resting on the middle of the target board (the board's own turned rectangle)
+    move_both_wrists_by  box_target - box centre now: the one move of both wrists that would bring it there
+    wrists_after_move    the two wrist positions after that move, and the planner's answer for them
+    release_outward      per hand, the horizontal direction away from the box along the line between the wrists
+
+``planner_check`` runs the loop's own planner on a hand_pose (the same code path, retries and leaning as when it is
+executed) and puts the planner back as it was: no motion, nothing logged as a command. Its answer is HITCH's: accepted
+or not, with the reason code, how far each palm target is beyond the arm's reach (HITCH's own reach check: distance
+from the shoulder minus the arm's radius; negative = within), and the body shift HITCH itself suggests (in the robot's
+frame), when it gives one.
+"""
+import copy
+
+import numpy as np
+
+# Dex3 palm point in the wrist-yaw frame: 9.0 cm along the fingers, 1.7 cm out on the palm side (HITCH,
+# wbc/robot/hands.py HANDS['dex3'].palm = (0.090, -0.017, 0.0) for the left hand, y mirrored for the right). This is
+# the point HITCH plans palms with (kimodo_vla/agent/hitch_server.py).
+PALM_ALONG_M = 0.090
+PALM_OUT_M = 0.017
+# The open Dex3 thumb reaches this far from the wrist axis on the palm side (agentic/configs/grasp-loop.json,
+# policy.thumb_reach_m, the first batch's hand geometry).
+THUMB_REACH_M = 0.077
+CHECK_DURATION_S = 1.5    # the command format's default hand_pose duration (DEFAULT_LIMITS hand_default_duration_s)
+
+
+def obj(observation, name):
+    return next((o for o in observation['objects'] if o['name'] == name), None)
+
+
+def rotation_wxyz(q):
+    w, x, y, z = (float(v) for v in q)
+    return np.array([[1-2*(y*y+z*z), 2*(x*y-w*z), 2*(x*z+w*y)],
+                     [2*(x*y+w*z), 1-2*(x*x+z*z), 2*(y*z-w*x)],
+                     [2*(x*z-w*y), 2*(y*z+w*x), 1-2*(x*x+y*y)]])
+
+
+def robot_axes(observation):
+    yaw = np.radians(observation['robot']['heading_deg'])
+    return np.array([np.cos(yaw), np.sin(yaw), 0.]), np.array([-np.sin(yaw), np.cos(yaw), 0.])
+
+
+def unit(v):
+    v = np.asarray(v, float)
+    return v/max(np.linalg.norm(v), 1e-12)
+
+
+def grasp_geometry(observation):
+    """Faces, contact and approach poses (no planner answer)."""
+    box = obj(observation, 'box')
+    centre = np.asarray(box['position'], float)
+    rot = rotation_wxyz(box['quat_wxyz'])
+    size = np.asarray(box.get('size') or [.21, .21, .21], float)
+    ahead, left = robot_axes(observation)
+    horizontal = sorted(range(3), key=lambda i: abs(rot[2, i]))[:2]
+    a = max(horizontal, key=lambda i: abs(rot[:, i] @ left))
+    b = next(i for i in horizontal if i != a)
+    outward_left = rot[:, a]*np.sign(rot[:, a] @ left or 1.)
+    fingers = rot[:, b]*np.sign(rot[:, b] @ ahead or 1.)
+    out = {'faces': {}, 'contact': {}, 'approach': {}}
+    for side, outward in (('left', outward_left), ('right', -outward_left)):
+        face = centre+outward*size[a]/2
+        palm = -outward
+        contact = face-PALM_ALONG_M*fingers+PALM_OUT_M*outward
+        out['faces'][side] = {'centre': face.tolist(), 'outward': outward.tolist()}
+        out['contact'][side] = {'position': contact.tolist(), 'palm': palm.tolist(), 'fingers': fingers.tolist()}
+        out['approach'][side] = {'position': (contact+(THUMB_REACH_M-PALM_OUT_M)*outward).tolist(), 'palm': palm.tolist(),
+                                 'fingers': fingers.tolist(), 'direction_in': palm.tolist()}
+    return out
+
+
+def board_centre(layer):
+    """Centre of the target board's top: its turned rectangle when the observation has it, else its region."""
+    if layer.get('oriented'):
+        xy = np.asarray(layer['oriented']['center'][:2], float)
+    else:
+        xy = (np.asarray(layer['min'][:2], float)+np.asarray(layer['max'][:2], float))/2
+    return np.r_[xy, float(layer['max'][2])]
+
+
+def place_geometry(observation):
+    box = obj(observation, 'box')
+    centre = np.asarray(box['position'], float)
+    size = np.asarray(box.get('size') or [.21, .21, .21], float)
+    rot = rotation_wxyz(box['quat_wxyz'])
+    up = max(range(3), key=lambda i: abs(rot[2, i]))     # the box's axis closest to vertical
+    target = board_centre(obj(observation, 'shelf_target_layer'))+[0, 0, size[up]/2]
+    move = target-centre
+    wrists = {s: np.asarray(observation['robot']['wrists'][s]['position'], float) for s in ('left', 'right')}
+    out = unit((wrists['left']-wrists['right'])*[1, 1, 0])
+    return {'box_target': target.tolist(), 'move_both_wrists_by': move.tolist(),
+            'wrists_after_move': {s: (w+move).tolist() for s, w in wrists.items()},
+            'release_outward': {'left': out.tolist(), 'right': (-out).tolist()}}
+
+
+# ---- the planner's answer -------------------------------------------------------------------
+def _reach_details(replies):
+    """HITCH's details from the first refused reply (the upright attempt): reason, per-arm reach, its suggestion."""
+    for entry in replies:
+        reply = entry.get('reply') or {}
+        if not reply.get('ok') and reply.get('details'):
+            return reply['details'], entry.get('message', {}).get('frame')
+    return None, None
+
+
+def planner_check(loop, hands, heading_deg):
+    """Would the loop's planner accept ``hand_pose`` to ``hands`` ({side: position, palm, fingers}) now? Runs the planner's
+    own ``start`` (same retries and leaning as for an executed command) and restores it as it was."""
+    planner = getattr(loop, 'planner', None)
+    if planner is None or not hasattr(planner, 'log') or not loop.history:
+        return None
+    command = {'type': 'hand_pose', 'duration_s': CHECK_DURATION_S, 'hands': hands}
+    saved, logged = dict(planner.__dict__), len(planner.log)
+    context = {'history': loop.history, 'heading': loop.heading, 'hands': copy.copy(loop.hands),
+               'folder': loop.run/'loop'/'tool-check', 'seed': 0, 'index': None}
+    answer, replies = {}, []
+    try:
+        info = planner.start(command, context)
+        answer['accepted'] = True
+        lean = (info.get('plan') or {}).get('lean_deg')
+        if lean:
+            answer['with_torso_lean_deg'] = lean
+    except ValueError as exc:
+        answer['accepted'] = False
+        answer['reason'] = str(exc).split(' {')[0][:200]
+    except Exception as exc:     # the helper itself failed: no answer, the episode goes on
+        answer = {'accepted': None, 'reason': f'planner check failed: {type(exc).__name__}'}
+    finally:
+        replies = planner.log[logged:]
+        client = planner.client
+        del planner.log[logged:]
+        planner.__dict__.clear()
+        planner.__dict__.update(saved)
+        planner.client = client          # keep the helper process if this call started it
+    if answer['accepted'] is False:
+        details, frame = _reach_details(replies)
+        if details:
+            if details.get('reason'):
+                answer['reason_code'] = details['reason']
+            beyond = {}
+            for side, arm in (details.get('arms') or {}).items():
+                if isinstance(arm, dict) and 'distance_m' in arm and 'absolute_radius_m' in arm:
+                    beyond[side] = float(arm['distance_m'])-float(arm['absolute_radius_m'])
+            if beyond:
+                answer['beyond_arm_reach_m'] = beyond
+            shift = (details.get('suggestion') or {}).get('translation_O_m')
+            if shift is not None and frame is not None:
+                world = rotation_z(frame[2])@np.asarray(shift, float)
+                ahead, left = robot_axes({'robot': {'heading_deg': heading_deg}})
+                answer['planner_suggests_body_shift_m'] = {'forward': float(world@ahead), 'left': float(world@left)}
+    return answer
+
+
+def rotation_z(yaw):
+    c, s = np.cos(yaw), np.sin(yaw)
+    return np.array([[c, -s, 0.], [s, c, 0.], [0., 0., 1.]])
+
+
+def strip(poses, keys=('position', 'palm', 'fingers')):
+    return {side: {k: p[k] for k in keys} for side, p in poses.items()}
+
+
+def tool_block(observation, held, loop=None):
+    """The block put into the observation (key ``geometry_tool``)."""
+    heading = observation['robot']['heading_deg']
+    if not held:
+        g = grasp_geometry(observation)
+        planner = None
+        if loop is not None:
+            planner = {'contact': planner_check(loop, strip(g['contact']), heading),
+                       'approach': planner_check(loop, strip(g['approach']), heading)}
+        return {'grasp': {**g, 'planner_would_accept': planner}}
+    p = place_geometry(observation)
+    planner = None
+    if loop is not None:
+        planner = planner_check(loop, {s: {'position': w} for s, w in p['wrists_after_move'].items()}, heading)
+    return {'place': {**p, 'planner_would_accept_wrists_after_move': planner}}

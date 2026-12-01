@@ -78,6 +78,9 @@ def parse_args(argv=None):
     p.add_argument('--after-success-steps',type=int,default=0,help='With --command-loop: keep stepping this many control '
         'steps after Arena first reports success (its post-termination recording), so the commander can release the '
         'object and step away; the verdict stays Arena\'s first success, the steps log shows what followed. Default 0')
+    p.add_argument('--done-tail-s',type=float,default=0.,help='With --command-loop (experiment 5): after the commander says '
+        'done, keep the episode going this many seconds with the body held and the commander not asked, then end '
+        '(kimodo_vla/agent/loop.py done_tail_s). Default 0: end at done, as before')
     p.add_argument('--grasp-loop',action='store_true',help='Blocking grasp rounds on the box: latch its pose, wait, '
         'walk, reach, close both hands on measured arrival, lift; retry until success, fall or the step limit')
     p.add_argument('--latch-delay-steps',type=int,default=75,help='Control steps each round waits after latching the box pose')
@@ -180,10 +183,11 @@ def parse_args(argv=None):
             raise ValueError('The command loop runs on its own: no grasp loop, goal file, replay, markers or placement flags')
         if not a.command_loop.is_file():raise FileNotFoundError(a.command_loop)
         if a.after_success_steps<0:raise ValueError('--after-success-steps must be >= 0')
+        if a.done_tail_s<0:raise ValueError('--done-tail-s must be >= 0')
         if a.tracker not in TRACKERS:
             raise SystemExit(f'Tracker {a.tracker!r} is not wired into this launcher yet (wired: {sorted(TRACKERS)})')
         a.dynamics_profile=a.dynamics_profile or 'actuator'   # the aligned actuators of every walking and grasping run
-    elif a.task in ('sit_sofa','vision_navi') or a.commander or a.condition or a.after_success_steps:
+    elif a.task in ('sit_sofa','vision_navi') or a.commander or a.condition or a.after_success_steps or a.done_tail_s:
         raise ValueError('--task sit_sofa, --commander and --condition belong to --command-loop')
     hammer=a.task=='doubledesk'
     placements=[bool(a.box_at),a.box_in_region] if not hammer else [bool(a.hammer_at),a.hammer_in_region]
@@ -384,6 +388,7 @@ def main():
     if a.command_loop:
         policycmd+=['--command-loop',str(a.command_loop.resolve()),'--commander',a.commander,'--command-task',a.task,
                     '--condition',a.condition,'--tracker',a.tracker]
+        if a.done_tail_s:policycmd+=['--done-tail-s',str(a.done_tail_s)]
     if a.vlm_model:policycmd+=['--vlm-model',str(a.vlm_model.resolve()),'--vlm-python',a.vlm_python,'--vlm-localizer',a.vlm_localizer]
     if fixed:
         policycmd=[sys.executable,'-u',str(ROOT/'scripts/serve_fixed_reference.py'),
@@ -465,6 +470,7 @@ def main():
         commander=a.commander,condition=a.condition,tracker=a.tracker,layout_id=a.seed,episode_seed=episode_seed,repeat_idx=a.repeat_idx,
         max_steps=a.steps,
         vlm_model=str(a.vlm_model) if a.vlm_model else None,attach_box=attach)
+    if a.command_loop and a.done_tail_s:record['done_tail_s']=a.done_tail_s
     record['arena_sha256']={f:sha(arena/f) for f in (
         'action_provider/action_provider_sonic.py','action_provider/vla_robot_current_local_runtime_v3.py',
         'tasks/common_test_config/base_test/pp_box_sonic_test.yaml')+((TASKS[a.task][1],) if a.task!='pp_box' else ())}

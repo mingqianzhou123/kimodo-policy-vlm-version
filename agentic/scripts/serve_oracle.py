@@ -54,6 +54,7 @@ p.add_argument('--command-loop',help='Command loop configuration (JSON): a comma
 p.add_argument('--commander',help='With --command-loop: which commander of the configuration')
 p.add_argument('--command-task',choices=['pp_box','sit_sofa','vision_navi'],help='With --command-loop: the task')
 p.add_argument('--condition',default='',help='With --command-loop: condition name, recorded only')
+p.add_argument('--done-tail-s',type=float,default=0.,help='With --command-loop: seconds the episode goes on after done (loop.py done_tail_s); 0: off')
 p.add_argument('--tracker',default='sonic',help='With --command-loop: the tracker under the planner (selects its avoid rules)')
 p.add_argument('--carry-goal',help='Grasp loop: after a lifted grasp, walk back and run this motion goal carrying the box (kimodo_vla/oracle/carry_policy.py)')
 p.add_argument('--carry-noise-seed',type=int,help='With --carry-goal: Kimodo sampling noise of the carrying walks')
@@ -120,6 +121,8 @@ if a.command_loop:
     commander = make_commander(spec)
     # A commander may override planner settings (e.g. the wrist feedback of the first batch's grasp).
     config = {**config, 'planner': {**config.get('planner', {}), **spec.get('planner', {}), 'tracker': a.tracker}}
+    if a.done_tail_s:   # experiment 5: the state some seconds after done (off by default)
+        config['budgets'] = {**config.get('budgets', {}), 'done_tail_s': a.done_tail_s}
     policy = CommandLoopPolicy(a.checkpoint, a.text_cache, a.run, config=config, task_text=task['task_text'],
         commander=commander, meta={'task': a.command_task, 'commander_name': a.commander, 'commander_spec': spec,
                                    'condition': a.condition, 'tracker': a.tracker, 'config': str(config_path)})

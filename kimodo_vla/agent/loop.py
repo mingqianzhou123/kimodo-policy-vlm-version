@@ -18,6 +18,10 @@ commanders: a record with ``budget_exempt`` (a command the reference policy issu
 no command or call budget, and a record with ``not_executed`` (a valid command whose kind the ladder has taken
 away from the model) is logged and fed back like a planner refusal, without running. A commander with ``bind``
 is given the loop once.
+
+``done_tail_s`` (a budget, off by default; experiment 5's runner option ``--done-tail-s``): after the commander says
+``done`` the episode goes on this many simulated seconds with the body held and nobody asked, then ends, so that the
+state some seconds after a last release is in the log. The time of ``done`` is in ``loop/done.json`` and the summary.
 """
 import time
 from pathlib import Path
@@ -31,7 +35,8 @@ from .planner import end_states, hold_rows
 from .state import body_state, hands_closed
 
 BUDGETS = {'max_commands': 40, 'max_commander_calls': 60, 'max_refused_in_row': 3, 'max_episode_s': None,
-           'start_hold_s': .6, 'capture_hold_steps': 5}
+           'start_hold_s': .6, 'capture_hold_steps': 5,
+           'done_tail_s': None}
 
 
 def errors(command, target, state):
@@ -85,6 +90,7 @@ class CommandLoopPolicy:
         self.last = self.last_error = None
         self.recent = []
         self.capture_asked = False
+        self.done_at = self.tail_until = None
         return {'status': 'ok'}
 
     # ---- helpers ------------------------------------------------------------------------
@@ -136,8 +142,9 @@ class CommandLoopPolicy:
 
     def end(self, reason, obs):
         self.ended = reason
+        tail = {} if self.done_at is None else {'done_time': self.done_at, 'done_tail_s': self.budgets['done_tail_s']}
         self.log.summary({'end_reason': reason, 'time': obs['time'], 'commands': self.index, 'commander_calls': self.calls,
-                          'budgets': self.budgets, 'hands_closed': hands_closed(obs)})
+                          'budgets': self.budgets, 'hands_closed': hands_closed(obs), **tail})
 
     # ---- one command --------------------------------------------------------------------
     def finish(self, obs):
@@ -247,6 +254,13 @@ class CommandLoopPolicy:
             self.finish(obs)
         if self.ended:
             return self.respond(obs, hold_rows(obs, self.heading, 25, self.hands))
+        if self.tail_until is not None:
+            # after done, with done_tail_s: hold the body, ask nobody, end when the tail is over
+            if obs['time'] >= self.tail_until-1e-6:
+                self.end('commander_done', obs)
+                return self.respond(obs, hold_rows(obs, self.heading, 25, self.hands))
+            count = int(np.clip(round((self.tail_until-obs['time'])*50), 1, 25))
+            return self.respond(obs, hold_rows(obs, self.heading, count, self.hands))
         if obs['time'] < self.hold_until-1e-6:
             count = int(np.clip(round((self.hold_until-obs['time'])*50), 1, 25))
             return self.respond(obs, hold_rows(obs, self.heading, count, self.hands))
@@ -264,6 +278,12 @@ class CommandLoopPolicy:
         if command is None:
             return self.respond(obs, hold_rows(obs, self.heading, 25, self.hands))
         if command['type'] == 'done':
+            if self.budgets.get('done_tail_s'):
+                self.done_at, self.tail_until = obs['time'], obs['time']+float(self.budgets['done_tail_s'])
+                self.log.write('done.json', {'done_time': self.done_at, 'done_tail_s': self.budgets['done_tail_s'],
+                                             'call': call})
+                count = int(np.clip(round(float(self.budgets['done_tail_s'])*50), 1, 25))
+                return self.respond(obs, hold_rows(obs, self.heading, count, self.hands))
             self.end('commander_done', obs)
             return self.respond(obs, hold_rows(obs, self.heading, 25, self.hands))
         if not self.launch(command, call, samples, obs, self.not_executed):
