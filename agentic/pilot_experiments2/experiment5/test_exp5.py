@@ -55,7 +55,7 @@ def test_config_extends_experiment_4():
 # ---- the tool's geometry ------------------------------------------------------------------------
 @pytest.mark.parametrize('yaw, heading', [(0., 0.), (22.878, -0.4467), (-30., 10.), (80., 0.)])
 def test_grasp_geometry(yaw, heading):
-    from exp5_tool import PALM_ALONG_M, PALM_OUT_M, THUMB_REACH_M, grasp_geometry
+    from exp5_tool import CLOSED_ALONG_M, CLOSED_REACH_M, OPEN_REACH_M, grasp_geometry
     o = with_box(yaw, heading)
     g = grasp_geometry(o)
     centre = np.asarray(box_of(o)['position'])
@@ -68,11 +68,14 @@ def test_grasp_geometry(yaw, heading):
         assert np.linalg.norm(np.asarray(face['centre'])-centre) == pytest.approx(.105)
         fingers, palm = np.asarray(contact['fingers']), np.asarray(contact['palm'])
         assert palm @ out == pytest.approx(-1.) and abs(fingers @ out) < 1e-9 and fingers @ ahead > 0
-        # the planner's palm point (HITCH: 9.0 cm along the fingers, 1.7 cm on the palm side) is the face's centre
+        # the closed hand's contact part (11 cm along the fingers, 5.51 cm on the palm side) is the face's centre
         R = wrist_rotation(side, palm, fingers)
-        palm_point = np.asarray(contact['position'])+R@np.array([PALM_ALONG_M, -PALM_OUT_M if side == 'left' else PALM_OUT_M, 0.])
-        assert np.allclose(palm_point, face['centre'], atol=1e-9)
-        assert np.allclose(np.asarray(approach['position'])-np.asarray(contact['position']), (THUMB_REACH_M-PALM_OUT_M)*out)
+        touch = np.asarray(contact['position'])+R@np.array([CLOSED_ALONG_M, -CLOSED_REACH_M if side == 'left' else CLOSED_REACH_M, 0.])
+        assert np.allclose(touch, face['centre'], atol=1e-9)
+        # the open thumb's tip (0.114 m on the palm side) just at the face plane, same place along the face
+        approach_touch = np.asarray(approach['position'])+R@np.array([0., -OPEN_REACH_M if side == 'left' else OPEN_REACH_M, 0.])
+        assert (approach_touch-np.asarray(face['centre'])) @ out == pytest.approx(0., abs=1e-9)
+        assert np.allclose(np.asarray(approach['position'])-np.asarray(contact['position']), (OPEN_REACH_M-CLOSED_REACH_M)*out)
         assert np.allclose(approach['direction_in'], -out)
     command = {'type': 'hand_pose', 'duration_s': 1.5, 'hands': {s: g['contact'][s] for s in ('left', 'right')}}
     validate(command)          # a valid command as it stands (palm 90 deg off fingers); the robot is still at its start here
@@ -195,7 +198,7 @@ def test_tool_arm_is_step_1_plus_the_block():
     assert opened and all(o['geometry_tool'] == {'place': {'release_outward': o['geometry_tool']['place']['release_outward']}}
                           for o in opened)
     model = [r for r in records if r['ladder']['source'] == 'model']
-    assert [r['command']['type'] for r in model][:3] == ['hand_pose', 'hand_pose', 'hand']
+    assert [r['command']['type'] for r in model][:3] == ['hand_pose', 'hand', 'hand_pose']      # approach, close, contact
     assert all(r['ladder']['arm'] == 'tool' for r in model) and not any(r.get('not_executed') for r in records)
     assert records[-1]['command']['type'] == 'done' and [r['command']['type'] for r in model][-3:] == ['hand', 'hand_pose', 'done']
     # the reference's part is step 1's: its records are budget-exempt and the approach is the reference's own walk

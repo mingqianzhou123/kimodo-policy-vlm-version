@@ -8,11 +8,14 @@ hands travel above the box, the clearance above the board) or its order of actio
   grasp (while the box is not held)
     faces      the two faces to hold: of the box's two horizontal axes, the one closest to the robot's left-right
                line; the left hand's face is the one toward the robot's left. Centre and outward normal of each.
-    contact    per hand, the wrist pose (command format: position, palm, fingers) with the palm's centre on the middle
-               of its face, the palm facing into the box, the fingers along the face (the box's other horizontal axis),
-               pointing away from the robot. Wrist = palm point - PALM_ALONG_M * fingers + PALM_OUT_M * outward.
-    approach   per hand, the same pose moved straight out along the face's normal until the open thumb (THUMB_REACH_M
-               from the wrist axis on the palm side) is at the face; direction = the way in (minus the outward normal).
+    contact    per hand, the wrist pose (command format: position, palm, fingers) at which the closed hand just touches
+               the middle of its face: palm facing into the box, fingers along the face (the box's other horizontal
+               axis) pointing away from the robot, the closed hand's farthest point on the palm side (CLOSED_REACH_M from
+               the wrist axis) on the face, its contact part (CLOSED_ALONG_M along the fingers) at the face's centre.
+               Wrist = face centre - CLOSED_ALONG_M * fingers + CLOSED_REACH_M * outward.
+    approach   per hand, the same orientation and place along the face, moved straight out along the face's normal
+               until the open hand's thumb tip (OPEN_REACH_M from the wrist axis on the palm side) is at the face; the
+               open hand can come no nearer. direction_in = the way in (minus the outward normal).
     planner    for the contact poses and for the approach poses (both hands, one hand_pose each): would the planner
                accept it now, from where the robot stands (``planner_check``)
   place (while the box is carried: both hands closed and the box lifted since they closed)
@@ -32,15 +35,16 @@ import copy
 
 import numpy as np
 
-# Dex3 palm point in the wrist-yaw frame: 9.0 cm along the fingers, 1.7 cm out on the palm side (HITCH,
-# wbc/robot/hands.py HANDS['dex3'].palm = (0.090, -0.017, 0.0) for the left hand, y mirrored for the right). This is
-# the point HITCH plans palms with (kimodo_vla/agent/hitch_server.py).
-PALM_ALONG_M = 0.090
-PALM_OUT_M = 0.017
-# The open Dex3 hand reaches this far from the wrist axis on the palm side: the tip of the thumb's last link, 11.41 cm,
-# 6.2 cm along the fingers (HITCH's Dex3 model with every finger joint at its open angle, HANDS['dex3'].hold; measured
-# with ``exp5_offline_check.py --hand``). Nothing else of the hand sticks out that far on that side.
-THUMB_REACH_M = 0.114
+# Sizes of the Dex3 hand in HITCH's model (wbc/robot/hands.py, measured with ``exp5_offline_check.py --hand``), from the
+# wrist-yaw link's axis toward the palm side:
+# open (every finger joint at HANDS['dex3'].hold): the thumb's tip, 11.41 cm out, 6.2 cm along the fingers; the rest of
+# the hand at most 2.5 cm.
+OPEN_REACH_M = 0.114
+# closed (finger_target closed=True, HANDS['dex3'].grip): the thumb's middle link 5.51 cm out at 10.2 cm along the
+# fingers, the index and middle fingers' first links 5.02 cm out at 11.9 cm; the closed hand's contact part is taken
+# between them, 11 cm along the fingers.
+CLOSED_REACH_M = 0.0551
+CLOSED_ALONG_M = 0.11
 CHECK_DURATION_S = 1.5    # the command format's default hand_pose duration (DEFAULT_LIMITS hand_default_duration_s)
 
 
@@ -81,10 +85,10 @@ def grasp_geometry(observation):
     for side, outward in (('left', outward_left), ('right', -outward_left)):
         face = centre+outward*size[a]/2
         palm = -outward
-        contact = face-PALM_ALONG_M*fingers+PALM_OUT_M*outward
+        contact = face-CLOSED_ALONG_M*fingers+CLOSED_REACH_M*outward
         out['faces'][side] = {'centre': face.tolist(), 'outward': outward.tolist()}
         out['contact'][side] = {'position': contact.tolist(), 'palm': palm.tolist(), 'fingers': fingers.tolist()}
-        out['approach'][side] = {'position': (contact+(THUMB_REACH_M-PALM_OUT_M)*outward).tolist(), 'palm': palm.tolist(),
+        out['approach'][side] = {'position': (contact+(OPEN_REACH_M-CLOSED_REACH_M)*outward).tolist(), 'palm': palm.tolist(),
                                  'fingers': fingers.tolist(), 'direction_in': palm.tolist()}
     return out
 
