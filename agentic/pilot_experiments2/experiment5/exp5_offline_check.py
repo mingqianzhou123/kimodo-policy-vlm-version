@@ -17,20 +17,15 @@ import json, os, sys
 
 
 def hand_extent():
+    """Open (every finger joint at HANDS['dex3'].hold) and closed (finger_target closed=True): how far each link reaches
+    from the left wrist axis on the palm side, and where along the fingers."""
     import mujoco
     from wbc.robot.hands import HANDS
     from wbc.robot.model import build_model
     hand = HANDS['dex3']
     m = build_model(hand=hand, simulate=True)
     d = mujoco.MjData(m)
-    for j in range(m.njnt):
-        n = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or ''
-        if 'hand_' in n:
-            side = 'left' if n.startswith('left') else 'right'
-            d.qpos[m.jnt_qposadr[j]] = hand.finger_target(side, n.removeprefix(f'{side}_'), False)
-    mujoco.mj_forward(m, d)
     wrist = mujoco.mj_name2id(m, mujoco.mjtObj.mjOBJ_BODY, 'left_wrist_yaw_link')
-    R, p = d.xmat[wrist].reshape(3, 3), d.xpos[wrist]
 
     def under_wrist(b):
         while b:
@@ -38,15 +33,28 @@ def hand_extent():
                 return True
             b = m.body_parentid[b]
         return False
-    for g in range(m.ngeom):
-        b = m.geom_bodyid[g]
-        if not under_wrist(b) or m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH:
-            continue
-        mid = m.geom_dataid[g]
-        v = m.mesh_vert[m.mesh_vertadr[mid]:m.mesh_vertadr[mid]+m.mesh_vertnum[mid]]
-        local = (d.geom_xpos[g]+v@d.geom_xmat[g].reshape(3, 3).T-p)@R   # left wrist frame: x fingers, -y palm side
-        k = int(np.argmax(-local[:, 1]))
-        print(f"{mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b):28s} palm side {-local[k, 1]:.4f} m at {local[k, 0]:.3f} m along the fingers")
+    for closed in (False, True):
+        for j in range(m.njnt):
+            n = mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_JOINT, j) or ''
+            if 'hand_' in n:
+                side = 'left' if n.startswith('left') else 'right'
+                d.qpos[m.jnt_qposadr[j]] = hand.finger_target(side, n.removeprefix(f'{side}_'), closed)
+        mujoco.mj_forward(m, d)
+        R, p = d.xmat[wrist].reshape(3, 3), d.xpos[wrist]
+        print('closed' if closed else 'open')
+        seen = set()
+        for g in range(m.ngeom):
+            b = m.geom_bodyid[g]
+            if not under_wrist(b) or m.geom_type[g] != mujoco.mjtGeom.mjGEOM_MESH:
+                continue
+            mid = m.geom_dataid[g]
+            v = m.mesh_vert[m.mesh_vertadr[mid]:m.mesh_vertadr[mid]+m.mesh_vertnum[mid]]
+            local = (d.geom_xpos[g]+v@d.geom_xmat[g].reshape(3, 3).T-p)@R   # left wrist frame: x fingers, -y palm side
+            k = int(np.argmax(-local[:, 1]))
+            line = f"  {mujoco.mj_id2name(m, mujoco.mjtObj.mjOBJ_BODY, b):28s} palm side {-local[k, 1]:.4f} m at {local[k, 0]:.3f} m along the fingers"
+            if line not in seen:
+                seen.add(line)
+                print(line)
 
 
 if len(sys.argv) > 1 and sys.argv[1] == '--hand':
