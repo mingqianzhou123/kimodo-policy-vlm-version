@@ -41,8 +41,11 @@ def test_config_extends_experiment_4():
         assert config[key] == base[key]
     assert {k: v for k, v in config['commanders'].items() if k in base['commanders']} == base['commanders']
     new = {k: v for k, v in config['commanders'].items() if k not in base['commanders']}
-    assert sorted(new) == ['reference_as_model', 'reverse_check', 'reverse_gem', 'reverse_q27', 'tool_check',
-                           'tool_follower', 'tool_gem', 'tool_q27']
+    assert sorted(new) == ['reference_as_model', 'reference_as_model_table', 'reverse_check', 'reverse_check_table',
+                           'reverse_gem', 'reverse_q27', 'tool_check', 'tool_follower', 'tool_gem', 'tool_q27']
+    assert new['tool_check'].get('audit_dry_runs') is True
+    assert not any(new[k].get('audit_dry_runs') for k in ('tool_q27', 'tool_gem'))    # the audit is for checks only
+    assert new['reference_as_model_table']['options'] == {**new['reference_as_model']['options'], 'extra_trigger_after_lift': True}
     assert config['commanders']['reference_as_model']['options'] == base['commanders']['scripted_hitch_main2']['options']
     for arm in ('tool', 'reverse'):
         gem, q27 = dict(new[f'{arm}_gem']), dict(new[f'{arm}_q27'])
@@ -325,3 +328,40 @@ def test_readme_prompt_paragraphs_are_the_code_s():
     text = (HERE/'README.md').read_text()
     blocks = [b.split('```', 1)[0].strip() for b in text.split('```text\n')[1:]]
     assert REVERSE_NOTE in blocks and TOOL_NOTE in blocks
+
+
+def test_dry_run_audit_compares_only_executed_requests(tmp_path):
+    from exp5_tool import DryRunAudit
+
+    class Fixed:
+        def __init__(self, world):
+            self.world, self.n = world, 0
+
+        def plan(self, message):
+            self.n += 1
+            return {'ok': True, 'world': self.world}
+    (tmp_path/'loop').mkdir()
+    main, twin = Fixed([[1., 2.]]), Fixed([[1., 2.]])
+    audit = DryRunAudit(main, twin, tmp_path)
+    audit.exp5_dry_run = True
+    audit.plan({'request': {'hands': {}}})            # a dry run: not compared, the twin never sees it
+    audit.exp5_dry_run = False
+    audit.plan({'request': {'walk': {}}})
+    twin.world = [[1., 2.000001]]
+    audit.plan({'request': {'walk': {}}})
+    rows = [json.loads(l) for l in (tmp_path/'loop'/'dryrun-audit.jsonl').read_text().splitlines()]
+    assert [r['same'] for r in rows] == [True, False] and main.n == 3 and twin.n == 2
+
+
+def test_reverse_check_table_variant_triggers_over_the_table():
+    from exp5_arms import ReferenceAsModel, ReverseCommander
+    t4 = toy()
+    config = load_config(CONFIG)
+    spec = config['commanders']['reference_as_model_table']
+    commander = ReverseCommander(ScriptedCommander(ReferenceAsModel(**spec['options']), config['limits']), t4.reference(), .05)
+    records = t4.run(commander, t4.World())
+    triggers = [r['ladder']['trigger'] for r in records if r['ladder'].get('trigger')]
+    assert triggers[:3] == ['reach', 'grip', 'insert']
+    i = next(i for i, r in enumerate(records) if r['ladder'].get('trigger') == 'insert')
+    nxt = next(r for r in records[i+1:] if r['ladder']['source'] == 'model')
+    assert nxt['command'] == {'type': 'walk', 'forward_m': -0.35, 'left_m': 0.0}        # then the script's walk back

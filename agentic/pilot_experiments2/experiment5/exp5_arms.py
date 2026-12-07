@@ -15,6 +15,7 @@ what the tool block says (approach, then contact), closes, lifts, places by the 
 ``ReferenceAsModel`` is the reference script driving the reverse arm (its hand_pose commands become triggers).
 """
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -24,7 +25,7 @@ sys.path.insert(0, str(HERE.parent/'experiment3'))
 sys.path.insert(0, str(HERE.parent/'experiment4'))
 sys.path.insert(0, str(HERE))
 from exp4_ladder import NOTES, REASONS, TAKEN, LadderCommander, hands, obj  # noqa: E402
-from exp5_tool import tool_block  # noqa: E402
+from exp5_tool import install_dry_run_audit, tool_block  # noqa: E402
 import exp3_scripted  # noqa: E402  (pose, waypoints, heading: the reference script's own functions)
 
 from kimodo_vla.agent.commands import CommandError, validate  # noqa: E402
@@ -100,8 +101,14 @@ class ToolCommander(Carrying, LadderCommander):
     """Ladder step 1 with the geometry tool's block in every observation the model gets. Everything but ``ask_model``
     is LadderCommander's step 1; ``ask_model`` is its step 1 with the block and one more paragraph."""
 
-    def __init__(self, vlm, reference, lifted_height_m):
+    def __init__(self, vlm, reference, lifted_height_m, audit_dry_runs=False):
         super().__init__(1, vlm, reference, lifted_height_m)
+        self.audit_dry_runs = bool(audit_dry_runs)      # development checks only (tool_check)
+
+    def bind(self, loop):
+        super().bind(loop)
+        if self.audit_dry_runs:
+            install_dry_run_audit(loop.planner, loop.run)
 
     def next(self, observation, image=None, error=None):
         if self.rest_z is None:
@@ -110,8 +117,9 @@ class ToolCommander(Carrying, LadderCommander):
         return super().next(observation, image, error)
 
     def ask_model(self, observation, image, error):
+        begin = time.perf_counter()
         block = tool_block(observation, self.tool_state(observation), self.loop)
-        self.log('tool block', time=observation.get('time_s'), block=block)
+        self.log('tool block', time=observation.get('time_s'), block=block, seconds=time.perf_counter()-begin)
         shown = {**observation, 'geometry_tool': block,
                  'task': f"{observation.get('task', '')}\n{NOTES[1]}\n{TOOL_NOTE}"}
         record = self.vlm.next(shown, image, error if self.last_source == 'model' else None)
@@ -303,17 +311,29 @@ class ReferenceAsModel:
     """The reference script as the reverse arm's model: its walks, turns, postures and hand toggles as they are, and
     one hand_pose (a trigger) for each run of consecutive hand_pose commands of the script."""
 
-    def __init__(self, task='pp_box', **options):
+    def __init__(self, task='pp_box', extra_trigger_after_lift=False, **options):
         self.script = exp3_scripted.TaskScript(task, **options)
         self.last = None
+        # development check only: one more hand_pose trigger right after the lift, the box still over the table
+        self.extra = bool(extra_trigger_after_lift)
+        self.stashed = None
 
     def next(self, observation):
+        if self.stashed is not None:
+            command, self.stashed = self.stashed, None
+            self.last = command['type']
+            return command
         while True:
             command = self.script.next(observation)
             if command is None:
                 return None
             if command['type'] == 'hand_pose' and self.last == 'hand_pose':
                 continue        # the trigger before already ran the reference's whole segment
+            if (self.extra and command['type'] == 'walk' and self.last == 'hand_pose'
+                    and all(hands(observation)) and self.script.stage == 'grasp'):
+                self.extra, self.stashed = False, command
+                w = observation['robot']['wrists']['left']['position']
+                return {'type': 'hand_pose', 'duration_s': 1.0, 'hands': {'left': {'position': w}}}
             self.last = command['type']
             return command
 
@@ -329,5 +349,6 @@ def make_commander(spec, config, make, task):
     thresholds = json.loads((Path(spec['_dir'])/spec['thresholds']).read_text())
     lifted = thresholds['lifted_height_m']
     lifted = lifted['value'] if isinstance(lifted, dict) else lifted
-    arm = {'tool': ToolCommander, 'reverse': ReverseCommander}[spec['arm']]
-    return arm(vlm, reference, lifted)
+    if spec['arm'] == 'tool':
+        return ToolCommander(vlm, reference, lifted, audit_dry_runs=spec.get('audit_dry_runs', False))
+    return ReverseCommander(vlm, reference, lifted)

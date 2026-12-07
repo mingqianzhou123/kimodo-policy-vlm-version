@@ -32,6 +32,8 @@ from the shoulder minus the arm's radius; negative = within), and the body shift
 frame), when it gives one.
 """
 import copy
+import os
+from pathlib import Path
 
 import numpy as np
 
@@ -134,10 +136,15 @@ def planner_check(loop, hands, heading_deg):
     if planner is None or not hasattr(planner, 'log') or not loop.history:
         return None
     command = {'type': 'hand_pose', 'duration_s': CHECK_DURATION_S, 'hands': hands}
+    if hasattr(planner, 'connect'):
+        planner.connect()                # the helper starts here, so the dry run below is marked as one from the start
     saved, logged = dict(planner.__dict__), len(planner.log)
     context = {'history': loop.history, 'heading': loop.heading, 'hands': copy.copy(loop.hands),
                'folder': loop.run/'loop'/'tool-check', 'seed': 0, 'index': None}
     answer, replies = {}, []
+    client = planner.client
+    if client is not None:
+        client.exp5_dry_run = True       # read by DryRunAudit: this request is a dry run
     try:
         info = planner.start(command, context)
         answer['accepted'] = True
@@ -152,6 +159,8 @@ def planner_check(loop, hands, heading_deg):
     finally:
         replies = planner.log[logged:]
         client = planner.client
+        if client is not None:
+            client.exp5_dry_run = False
         del planner.log[logged:]
         planner.__dict__.clear()
         planner.__dict__.update(saved)
@@ -203,3 +212,44 @@ def tool_block(observation, state, loop=None):
     if loop is not None:
         planner = planner_check(loop, {s: {'position': w} for s, w in p['wrists_after_move'].items()}, heading)
     return {'place': {**p, 'planner_would_accept_wrists_after_move': planner}}
+
+
+# ---- development check only: do dry runs change what is executed? ---------------------------------
+class DryRunAudit:
+    """Wraps the loop planner's HITCH client (``audit_dry_runs`` in a commander's spec; development checks only).
+    Every request that is not a dry run is also sent to a second helper process that never sees a dry run; the
+    sha256 of both replies' planned frames goes to ``loop/dryrun-audit.jsonl``. Identical hashes on every executed
+    request = the dry runs before it changed nothing in what was executed."""
+
+    def __init__(self, inner, twin, run):
+        self.inner, self.twin, self.path = inner, twin, Path(run)/'loop'/'dryrun-audit.jsonl'
+        self.exp5_dry_run = False
+        self.hand = getattr(inner, 'hand', None)
+
+    def plan(self, message):
+        import hashlib
+        import json
+        reply = self.inner.plan(message)
+        if not self.exp5_dry_run:
+            twin = self.twin.plan(message)
+            digest = lambda r: hashlib.sha256(json.dumps(r.get('world'), separators=(',', ':')).encode()).hexdigest() \
+                if r.get('ok') else f"refused {r.get('code')}"
+            row = {'main': digest(reply), 'twin': digest(twin), 'same': digest(reply) == digest(twin),
+                   'request': sorted(message['request'])}
+            with self.path.open('a') as f:
+                f.write(json.dumps(row)+'\n')
+        return reply
+
+
+def install_dry_run_audit(planner, run):
+    """Make ``planner.connect`` hand out a DryRunAudit around its client (and a twin helper started the same way)."""
+    from kimodo_vla.agent.kinematic import HitchClient
+    original = planner.connect
+
+    def connect():
+        client = original()
+        if not isinstance(client, DryRunAudit):
+            python = planner.settings['hitch_python'] or os.environ.get('HITCH_PYTHON')
+            planner.client = client = DryRunAudit(client, HitchClient(python, planner.settings['hand']), run)
+        return client
+    planner.connect = connect
