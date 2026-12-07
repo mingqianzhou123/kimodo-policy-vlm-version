@@ -35,7 +35,8 @@ TOOL_NOTE = (
     'size of the robot\'s hand. While the box is not held, its grasp part gives: the two faces of the box to hold (centre '
     'and outward direction of each; the left hand\'s face is the one toward the robot\'s left); for each hand, the wrist '
     'position, palm and finger directions with which the closed hand (fingers and thumb curled) just touches the middle '
-    'of its face (contact); for each hand, the same orientation and place along the face, moved straight out from it '
+    'of its face (contact); at the contact pose the closed hand only touches the face and presses on it with no force, '
+    'so it does not hold the box there; for each hand, the same orientation and place along the face, moved straight out from it '
     'until the tip of the open hand\'s thumb, which sticks out 0.114 m from the wrist on the palm side, is at the face, '
     'so that an open hand comes no nearer to the face than this (approach), and the direction in toward the face; and '
     'whether the motion planner would accept a hand_pose to the contact poses and to '
@@ -261,13 +262,21 @@ class ReverseCommander(Carrying, LadderCommander):
 
 # ---- stand-ins for the model, for the development checks (no VLM) ---------------------------------
 class ToolFollower:
-    """Reaches only to the tool's poses: approach with open hands, closes, contact with closed hands; lifts 0.15 m (this
-    check's own number, not the reference's); places with the tool's move; opens; moves the hands out along the tool's
-    outward directions (given after the release); done."""
+    """Reaches only to the tool's poses: approach with open hands, closes, contact with closed hands; then this check's
+    own press: each wrist press_m further in along its face's inward direction, kept while it lifts 0.15 m and while it
+    moves the box by the tool's place move (press_m, lift_m, out_m are this check's own numbers, not the tool's and not
+    the reference's); opens; moves the hands out along the tool's outward directions (given after the release); done.
 
-    def __init__(self, task=None, lift_m=.15, out_m=.10):
+    press_m (2026-12-08, coordinator; README): the closed hand's thickness on the palm side, CLOSED_REACH_M, so the
+    pressed wrist target lies on the face's plane. Chosen once from the hand model, not tuned on outcomes. press_m 0
+    is the first version (touch only; 0 of 4 lifts on development layouts, 2026-12-07)."""
+
+    def __init__(self, task=None, lift_m=.15, out_m=.10, press_m=None):
+        from exp5_tool import CLOSED_REACH_M
         self.lift_m, self.out_m = float(lift_m), float(out_m)
+        self.press_m = CLOSED_REACH_M if press_m is None else float(press_m)
         self.stage = 'approach'
+        self.pressed = self.inward = None
 
     def next(self, observation):
         block = observation.get('geometry_tool') or {}
@@ -291,16 +300,28 @@ class ToolFollower:
                 return {'type': 'hand', 'left': 'close', 'right': 'close'}
             return None
         if 'grasp' in block and all(closed) and self.stage == 'contact':
+            g = block['grasp']
+            self.stage = 'press' if self.press_m else 'lift'
+            self.inward = {s: np.asarray(g['approach'][s]['direction_in'], float) for s in ('left', 'right')}
+            self.pressed = {s: np.asarray(g['contact'][s]['position'], float)+self.press_m*self.inward[s] for s in ('left', 'right')}
+            return {'type': 'hand_pose', 'duration_s': 1.0, 'hands': g['contact']}
+        if 'grasp' in block and all(closed) and self.stage == 'press':
             self.stage = 'lift'
-            return {'type': 'hand_pose', 'duration_s': 1.0, 'hands': block['grasp']['contact']}
+            return {'type': 'hand_pose', 'duration_s': 1.0, 'hands': {s: {'position': self.pressed[s].tolist()} for s in ('left', 'right')}}
         if 'grasp' in block and all(closed) and self.stage == 'lift':
             self.stage = 'lifted'
+            # from the pressed targets (not the measured wrists, which sit outside the face): the press is kept
+            base = self.pressed or {s: np.asarray(wrists[s]['position'], float) for s in ('left', 'right')}
             return {'type': 'hand_pose', 'duration_s': 1.5, 'hands': {
-                s: {'position': (np.asarray(wrists[s]['position'])+[0, 0, self.lift_m]).tolist()} for s in ('left', 'right')}}
+                s: {'position': (base[s]+[0, 0, self.lift_m]).tolist()} for s in ('left', 'right')}}
         if 'place' in block and all(closed) and self.stage in ('lifted', 'carried'):
             p = block['place']
             self.stage = 'placed'
-            return {'type': 'hand_pose', 'duration_s': 2.0, 'hands': {s: {'position': p['wrists_after_move'][s]} for s in ('left', 'right')}}
+            # the tool's move, each wrist still press_m in along the line between the wrists (the tool's outward)
+            out = p.get('release_outward') or {'left': [0, 0, 0], 'right': [0, 0, 0]}
+            return {'type': 'hand_pose', 'duration_s': 2.0, 'hands': {
+                s: {'position': (np.asarray(p['wrists_after_move'][s], float)-self.press_m*np.asarray(out[s], float)).tolist()}
+                for s in ('left', 'right')}}
         if all(closed) and self.stage == 'placed':
             self.stage = 'opened'
             return {'type': 'hand', 'left': 'open', 'right': 'open'}

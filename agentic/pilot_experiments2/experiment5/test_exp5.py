@@ -201,7 +201,13 @@ def test_tool_arm_is_step_1_plus_the_block():
     assert opened and all(o['geometry_tool'] == {'place': {'release_outward': o['geometry_tool']['place']['release_outward']}}
                           for o in opened)
     model = [r for r in records if r['ladder']['source'] == 'model']
-    assert [r['command']['type'] for r in model][:3] == ['hand_pose', 'hand', 'hand_pose']      # approach, close, contact
+    assert [r['command']['type'] for r in model][:4] == ['hand_pose', 'hand', 'hand_pose', 'hand_pose']   # approach, close, contact, press
+    first = [r for r in model if r['command']['type'] == 'hand_pose']
+    contact, press = first[1]['command']['hands'], first[2]['command']['hands']
+    from exp5_tool import CLOSED_REACH_M
+    for s in ('left', 'right'):         # the stand-in's own press: CLOSED_REACH_M further in along the face's inward direction
+        d = np.asarray(press[s]['position'])-np.asarray(contact[s]['position'])
+        assert np.linalg.norm(d) == pytest.approx(CLOSED_REACH_M) and np.allclose(d/np.linalg.norm(d), contact[s]['palm'])
     assert all(r['ladder']['arm'] == 'tool' for r in model) and not any(r.get('not_executed') for r in records)
     assert records[-1]['command']['type'] == 'done' and [r['command']['type'] for r in model][-3:] == ['hand', 'hand_pose', 'done']
     # the reference's part is step 1's: its records are budget-exempt and the approach is the reference's own walk
@@ -383,3 +389,8 @@ def test_over_board_uses_the_turned_board():
     points = [centre+i*(o['size'][0]/2-.05)*along+j*(o['size'][1]/2+.02)*across for i in (-1, 1) for j in (-1, 1)]
     in_region = [p for p in points if all(layer['min'][k] <= p[k] <= layer['max'][k] for k in (0, 1))]
     assert in_region and not any(over_board(p.tolist(), layer) for p in in_region)
+
+
+def test_tool_note_says_contact_does_not_hold():
+    from exp5_arms import TOOL_NOTE
+    assert 'only touches the face and presses on it with no force' in TOOL_NOTE
