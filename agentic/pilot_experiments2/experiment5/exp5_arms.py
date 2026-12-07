@@ -125,6 +125,7 @@ class ToolCommander(Carrying, LadderCommander):
         record = self.vlm.next(shown, image, error if self.last_source == 'model' else None)
         record['ladder'] = {'step': 1, 'source': 'model', 'arm': 'tool',
                             'item': None if self.segment is None else self.segment['cond']}
+        record['geometry_tool'] = block      # the loop logs the observation without it: keep it with the call
         command = record.get('command')
         if command is not None and command['type'] in TAKEN[1]:
             record['not_executed'] = REASONS[1]

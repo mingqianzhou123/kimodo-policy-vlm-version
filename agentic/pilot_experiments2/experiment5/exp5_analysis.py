@@ -83,6 +83,20 @@ def lines(path):
     return [json.loads(x) for x in Path(path).read_text().splitlines() if x.strip()] if Path(path).exists() else []
 
 
+def tool_blocks(run):
+    """The tool block shown at each model call: from the call record (geometry_tool), else from loop/ladder.jsonl's
+    'tool block' event at the same observation time."""
+    events = {round(e['time'], 6): e['block'] for e in lines(Path(run)/'loop'/'ladder.jsonl')
+              if e.get('event') == 'tool block' and e.get('time') is not None}
+    out = {}
+    for call in lines(Path(run)/'loop'/'vlm.jsonl'):
+        block = call.get('geometry_tool') or ((call.get('observation') or {}).get('geometry_tool'))
+        if block is None and (call.get('ladder') or {}).get('source') == 'model':
+            block = events.get(round((call.get('observation') or {}).get('time_s', -1), 6))
+        out[call['call']] = block
+    return out
+
+
 def arm_details(run):
     """Tool arm: the planner's answers in the tool blocks, and how far the model's reaches were from the tool's poses.
     Reverse arm: triggers by phase, not executed, segments dropped, reference commands refused."""
@@ -100,8 +114,9 @@ def arm_details(run):
                     answers[f"{part} {'accepted' if a.get('accepted') else 'refused'}"] += 1
         out['tool_answers'] = dict(answers)
         gaps = []
+        shown = tool_blocks(run)
         for call in lines(loop/'vlm.jsonl'):
-            block, command = (call.get('observation') or {}).get('geometry_tool'), call.get('command')
+            block, command = shown.get(call['call']), call.get('command')
             if not block or 'grasp' not in block or not command or command.get('type') != 'hand_pose':
                 continue
             g = block['grasp']
@@ -204,11 +219,12 @@ def tool_check(pattern):
     rows = []
     for run in sorted(p for p in RUNS.glob(pattern) if (p/'loop').is_dir()):
         calls = {c['call']: c for c in lines(run/'loop'/'vlm.jsonl')}
+        shown = tool_blocks(run)
         ends = {c['index']: c for c in lines(run/'loop'/'commands.jsonl') if c['kind'] == 'end'}
         starts = [c for c in lines(run/'loop'/'commands.jsonl') if c['kind'] == 'start' and c['type'] == 'hand_pose']
         for c in starts:
             call = calls.get(c.get('source_call'))
-            block = ((call or {}).get('observation') or {}).get('geometry_tool') or {}
+            block = shown.get(c.get('source_call')) or {}
             if (call or {}).get('ladder', {}).get('source') != 'model' or 'grasp' not in block:
                 continue
             g = block['grasp']
