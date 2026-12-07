@@ -25,7 +25,7 @@ sys.path.insert(0, str(HERE.parent/'experiment3'))
 sys.path.insert(0, str(HERE.parent/'experiment4'))
 sys.path.insert(0, str(HERE))
 from exp4_ladder import NOTES, REASONS, TAKEN, LadderCommander, hands, obj  # noqa: E402
-from exp5_tool import install_dry_run_audit, tool_block  # noqa: E402
+from exp5_tool import install_dry_run_audit, over_board, tool_block  # noqa: E402
 import exp3_scripted  # noqa: E402  (pose, waypoints, heading: the reference script's own functions)
 
 from kimodo_vla.agent.commands import CommandError, validate  # noqa: E402
@@ -145,8 +145,7 @@ class ReverseCommander(Carrying, LadderCommander):
 
     # ---- the state ----------------------------------------------------------------------------
     def over_board(self, observation):
-        p, layer = obj(observation, 'box')['position'], obj(observation, 'shelf_target_layer')
-        return layer['min'][0] <= p[0] <= layer['max'][0] and layer['min'][1] <= p[1] <= layer['max'][1]
+        return over_board(obj(observation, 'box')['position'], obj(observation, 'shelf_target_layer'))
 
     # ---- the reference's hand motions, by state ---------------------------------------------------
     def segment_for(self, observation):

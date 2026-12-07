@@ -95,6 +95,19 @@ def grasp_geometry(observation):
     return out
 
 
+def over_board(xy, layer):
+    """Is the ground point ``xy`` over the target board: inside the board's own turned rectangle (``oriented``: centre,
+    yaw_deg, size), else inside its axis-aligned region. Arena turns the shelf up to +-15 degrees, and the axis-aligned
+    region then reaches past the board in front of the shelf (reverse_check 90001 / 90002, 2026-12-07)."""
+    o = layer.get('oriented')
+    if not o:
+        return all(layer['min'][i] <= xy[i] <= layer['max'][i] for i in (0, 1))
+    yaw = np.radians(o['yaw_deg'])
+    d = np.asarray(xy[:2], float)-np.asarray(o['center'][:2], float)
+    along, across = np.cos(yaw)*d[0]+np.sin(yaw)*d[1], -np.sin(yaw)*d[0]+np.cos(yaw)*d[1]
+    return bool(abs(along) <= o['size'][0]/2 and abs(across) <= o['size'][1]/2)
+
+
 def board_centre(layer):
     """Centre of the target board's top: its turned rectangle when the observation has it, else its region."""
     if layer.get('oriented'):

@@ -32,6 +32,8 @@ sys.path.insert(0, str(HERE.parent/'experiment4'))
 from paths import AGENTIC, REPO, RUNS  # noqa: E402
 sys.path.insert(0, str(REPO))
 from exp4_analysis import mcnemar_exact, pct, threshold, usage, wilson  # noqa: E402,F401
+sys.path.insert(0, str(HERE))
+from exp5_tool import over_board  # noqa: E402
 
 EPISODE = re.compile(r'-g(\d)r(\d\d)$')
 MAIN = [('①', 'tool1', 'step1'), ('①', 'tool2', 'step1'), ('②', 'tool1', 'step2'), ('②', 'tool2', 'step2'),
@@ -74,7 +76,7 @@ def staged(episode, lifted_m):
             since = False
         elif box['position'][2]-rest >= lifted_m:
             since = lifted = True
-        if since and layer is not None and all(layer['min'][i] <= box['position'][i] <= layer['max'][i] for i in (0, 1)):
+        if since and layer is not None and over_board(box['position'], layer):
             reached = True
     return lifted, reached
 

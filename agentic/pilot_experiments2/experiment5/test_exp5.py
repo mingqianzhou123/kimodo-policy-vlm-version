@@ -365,3 +365,21 @@ def test_reverse_check_table_variant_triggers_over_the_table():
     i = next(i for i, r in enumerate(records) if r['ladder'].get('trigger') == 'insert')
     nxt = next(r for r in records[i+1:] if r['ladder']['source'] == 'model')
     assert nxt['command'] == {'type': 'walk', 'forward_m': -0.35, 'left_m': 0.0}        # then the script's walk back
+
+
+def test_over_board_uses_the_turned_board():
+    from exp5_tool import over_board
+    t4 = toy()
+    layer = next(x for x in t4.OBS0['objects'] if x['name'] == 'shelf_target_layer')     # turned -6.6 degrees
+    o = layer['oriented']
+    yaw = np.radians(o['yaw_deg'])
+    across = np.array([-np.sin(yaw), np.cos(yaw)])
+    centre = np.asarray(o['center'][:2])
+    assert over_board(centre.tolist(), layer)
+    inside = centre+across*(o['size'][1]/2-.01)
+    assert over_board(inside.tolist(), layer)
+    # beside the board's long sides near its ends: outside the turned board, yet inside the axis-aligned region
+    along = np.array([np.cos(yaw), np.sin(yaw)])
+    points = [centre+i*(o['size'][0]/2-.05)*along+j*(o['size'][1]/2+.02)*across for i in (-1, 1) for j in (-1, 1)]
+    in_region = [p for p in points if all(layer['min'][k] <= p[k] <= layer['max'][k] for k in (0, 1))]
+    assert in_region and not any(over_board(p.tolist(), layer) for p in in_region)
