@@ -191,6 +191,18 @@
     "name": "hitch"
    },
    "_about": "Experiment 4's ladder step 2, unchanged, with gpt-6.2-astra through Codex CLI (codex_gpt) as the model."
+  },
+  "reverse_codex": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "reverse",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Reverse arm with gpt-6.2-astra through Codex CLI (codex_gpt)."
   }
  }
 }

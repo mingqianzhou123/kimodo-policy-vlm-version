@@ -42,7 +42,7 @@ def test_config_extends_experiment_4():
     assert {k: v for k, v in config['commanders'].items() if k in base['commanders']} == base['commanders']
     new = {k: v for k, v in config['commanders'].items() if k not in base['commanders']}
     assert sorted(new) == ['codex_gpt', 'ladder1_codex', 'ladder2_codex', 'reference_as_model', 'reference_as_model_table',
-                           'reverse_check', 'reverse_check_table', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
+                           'reverse_check', 'reverse_check_table', 'reverse_codex', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
                            'tool_follower', 'tool_gem', 'tool_q27']
     # the Codex entries: experiment 4's ladder steps and the tool arm with only the model swapped
     for k in (1, 2):
@@ -51,6 +51,8 @@ def test_config_extends_experiment_4():
         assert a4 == a5 and new[f'ladder{k}_codex']['vlm'] == 'codex_gpt'
     assert {x: y for x, y in new['tool_codex'].items() if x not in ('vlm', '_about')} == \
         {x: y for x, y in new['tool_gem'].items() if x not in ('vlm', '_about')}
+    assert {x: y for x, y in new['reverse_codex'].items() if x not in ('vlm', '_about')} == \
+        {x: y for x, y in new['reverse_gem'].items() if x not in ('vlm', '_about')}
     gpt, codex = base['commanders']['gpt'], new['codex_gpt']
     assert codex['limits'] == gpt['limits'] and codex['max_tokens'] == gpt['max_tokens'] and codex['api']['model'] == gpt['api']['model']
     assert new['tool_check'].get('audit_dry_runs') is True
