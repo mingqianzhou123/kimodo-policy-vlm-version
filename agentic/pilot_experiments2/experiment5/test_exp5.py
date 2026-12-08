@@ -452,7 +452,10 @@ def test_codex_cli_backend_reads_the_event_stream_and_flags_failures(tmp_path, m
         assert command[1] == 'exec' and kw['stdin'] == subprocess.DEVNULL and '-i' in command and command[-2] == '--'
         assert 'model_reasoning_effort="medium"' in command and command[command.index('-m')+1] == 'gpt-6.2-astra'
         Path(command[command.index('-o')+1]).write_text('{"type": "done"}')
-        events = [{'type': 'item.completed', 'item': {'type': 'reasoning', 'text': '...'}},
+        events = [{'type': 'thread.started'},
+                  {'type': 'item.completed', 'item': {'type': 'error', 'message': 'Code Mode is unavailable because ...'}},
+                  {'type': 'turn.started'},
+                  {'type': 'item.completed', 'item': {'type': 'reasoning', 'text': '...'}},
                   {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'ls'}},
                   {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': '{"type": "done"}'}},
                   {'type': 'turn.completed', 'usage': {'input_tokens': 25500, 'cached_input_tokens': 20000, 'output_tokens': 50}}]
@@ -462,6 +465,7 @@ def test_codex_cli_backend_reads_the_event_stream_and_flags_failures(tmp_path, m
     assert record['text'] == '{"type": "done"}' and not record['infra_failure']
     assert record['input_tokens'] == 25500 and record['output_tokens'] == 50 and record['codex_version'] == 'codex-cli 0.174.0'
     assert record['non_message_items'] == ['command_execution'] and record['reasoning_items'] == 1
+    assert record['cli_notices'] == ['Code Mode is unavailable because ...']
 
     def limited(command, **kw):
         if command[1] == '--version':

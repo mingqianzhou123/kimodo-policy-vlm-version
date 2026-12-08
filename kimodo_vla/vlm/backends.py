@@ -260,19 +260,25 @@ class CodexCliBackend:
                 stderr = stderr.decode() if isinstance(stderr, bytes) else stderr
             text = reply.read_text().strip() if reply.exists() else ''
         latency = time.perf_counter()-start
-        usage, items, errors, message, reasoning = {}, [], [], None, 0
+        usage, items, errors, message, reasoning, notices, turn = {}, [], [], None, 0, [], False
         for line in stdout.splitlines():
             try:
                 event = json.loads(line)
             except ValueError:
                 continue
             kind = event.get('type', '')
+            if kind == 'turn.started':
+                turn = True
             if kind == 'turn.completed':
                 usage = event.get('usage') or {}
             elif kind == 'item.completed':
                 item = event.get('item') or {}
                 kind_of = item.get('type') or item.get('item_type')
-                if kind_of == 'agent_message':
+                if kind_of == 'error' and not turn:
+                    # a notice of the CLI itself before the model's turn (e.g. the optional code-mode host is not
+                    # installed, so that feature stays off): recorded, not the model acting
+                    notices.append(str(item.get('message') or item.get('text') or '')[:200])
+                elif kind_of == 'agent_message':
                     message = item.get('text', message)
                 elif kind_of == 'reasoning':
                     reasoning += 1
@@ -287,7 +293,7 @@ class CodexCliBackend:
                   'input_tokens': usage.get('input_tokens'), 'output_tokens': usage.get('output_tokens'),
                   'cached_input_tokens': usage.get('cached_input_tokens'), 'model_version': self.config['model'],
                   'request': {'reasoning_effort': self.config.get('reasoning_effort', 'medium'), 'via': 'codex exec'},
-                  'codex_version': self.codex_version(), 'non_message_items': items, 'reasoning_items': reasoning,
+                  'codex_version': self.codex_version(), 'non_message_items': items, 'reasoning_items': reasoning, 'cli_notices': notices,
                   'transport_retries': 0, 'transport_failures': [], 'infra_failure': failed, 'cost_usd': None}
         if failed:
             record['error_summary'] = ('timeout' if timed_out else f'exit {code}') + ': ' + ' | '.join(errors or [stderr.strip()[-300:]])
