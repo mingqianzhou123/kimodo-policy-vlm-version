@@ -226,10 +226,27 @@ class CodexCliBackend:
         self.run = run or __import__('subprocess').run
         self.version = None
 
+    @staticmethod
+    def environment():
+        """The CLI's environment: as the hosted APIs, the launcher's proxy for these calls (KVLA_API_*_PROXY, set by
+        run_oracle.py, which keeps the usual proxy variables off for local traffic) put back as the usual variables;
+        local addresses stay direct. Without them, the environment as it is."""
+        env = dict(os.environ)
+        for k in ('https', 'http'):
+            value = os.environ.get(f'KVLA_API_{k.upper()}_PROXY')
+            if value:
+                env[f'{k}_proxy'] = env[f'{k.upper()}_PROXY'] = value
+        if any(os.environ.get(f'KVLA_API_{k}_PROXY') for k in ('HTTPS', 'HTTP')):
+            env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1,localhost,::1'
+            for k in ('ALL_PROXY', 'all_proxy'):
+                env.pop(k, None)
+        return env
+
     def codex_version(self):
         if self.version is None:
             try:
-                out = self.run([self.binary, '--version'], capture_output=True, text=True, timeout=30, stdin=__import__('subprocess').DEVNULL)
+                out = self.run([self.binary, '--version'], capture_output=True, text=True, timeout=30,
+                               stdin=__import__('subprocess').DEVNULL, env=self.environment())
                 self.version = (out.stdout or '').strip().splitlines()[-1] if out.stdout else None
             except Exception as exc:     # noqa: BLE001 - recorded, not fatal
                 self.version = f'unknown ({type(exc).__name__})'
@@ -252,7 +269,7 @@ class CodexCliBackend:
                        '-i', str(picture), '--', prompt]
             try:
                 done = self.run(command, capture_output=True, text=True, timeout=self.config.get('timeout_s', 300),
-                                stdin=subprocess.DEVNULL)
+                                stdin=subprocess.DEVNULL, env=self.environment())
                 stdout, stderr, code, timed_out = done.stdout or '', done.stderr or '', done.returncode, False
             except subprocess.TimeoutExpired as exc:
                 stdout, stderr, code, timed_out = (exc.stdout or ''), (exc.stderr or ''), None, True

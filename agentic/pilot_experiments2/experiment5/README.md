@@ -246,6 +246,7 @@ T2M-PLUS-2 没有挂 `/mnt/cfs`，实验 3、4 的运行备份读不到。所以
 - **Codex 这边**（在上面写定的规矩上加）：顺序是工具组 `tool_codex` → 第 1 级 `ladder1_codex` → 第 2 级 `ladder2_codex` → 反向组 `reverse_codex`（`--done-tail-s 6`）→ 台阶 0（`codex_gpt` 本身，即实验 3 的 `gpt` 条目只换成 Codex 后端；`--done-tail-s 6`），都是固定 30 个。这样两条主比较都有同一个模型的对照：工具组对第 1、2 级，反向组对台阶 0。前三组跑完时先把读数写进记录、提交推送、告诉总控，再接着跑后两组（不用等）。遇到用量限制、限流、登录失效就停下报告，受影响回合不进统计，不换模型、不换档位。冻结配置 c7dfe88 和判定程序不动，条目只加不改（新加 `reverse_codex`，只换模型）。
 - **回放**改用 Codex 的回合：台阶 0 和第 1 级直接用正式回合里 g0r00–g0r02 的录像；另外只加 3 个第 2 级带 6 s 空跑的回合（`ladder2_codex`，g0r00–g0r02，标签 `rp2cx`，不进统计）好看到松手以后。27B 的 3 个补录台阶 0 照旧。
 - **装的时候少装了一个可选部件**：只装了 `codex` 主程序，没装同一发布里的 `codex-code-mode-host`。每次调用开头 Codex 会报一条“Code Mode is unavailable … host executable was not found. Code mode will fail closed”，即这个功能关着。它出现在模型开始答之前、不是模型在跑命令；后端把它记在 `cli_notices` 里，不算进“助手回复以外的条目”。
+- **第一次接通检查没过**（02:47–02:55，`exp5dev-pp_box-tool_codex-dcx-s90002`）：模型的第一次调用 227 s 后失败，Codex 报 “workspace routing discovery timed out”，重连了 10 次。原因是后端：运行器为了让本机的流量不走代理，把代理变量从策略服务的环境里拿掉了，只以 `KVLA_API_*_PROXY` 的名字传给托管接口用；Codex 子进程没拿到代理，直连出不去。驱动按规矩把它当基础设施故障停了。改法（代码）：Codex 后端起子进程时把 `KVLA_API_*_PROXY` 放回成通常的代理变量、本机地址直连（`CodexCliBackend.environment`，有测试）。这个回合移到 `infra-failed/…-noproxy-20261209`，不算结果；之后重做接通检查。
 - **登录**：用户 2026-12-09 02:45 用设备码登录完成（前两个码过期没用上），`codex login status` = “Logged in using ChatGPT”。直接调用一次（一张纯色小图、要它回 `{"type": "done"}`）回对了，约 6.7 s，输入约 16,600 token（其中约 13,700 走缓存），输出 10 token。
 
 ## 花费（只对 Gemini，现在不能动）

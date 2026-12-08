@@ -482,3 +482,18 @@ def test_codex_cli_backend_reads_the_event_stream_and_flags_failures(tmp_path, m
         raise subprocess.TimeoutExpired(command, 60)
     record = backends.CodexCliBackend(config, run=slow).generate(Image.new('RGB', (4, 4)), 'prompt', 400)
     assert record['infra_failure'] and record['error_summary'].startswith('timeout')
+
+
+def test_codex_cli_gets_the_launchers_api_proxy(monkeypatch):
+    """run_oracle.py keeps the usual proxy variables off and passes KVLA_API_*_PROXY; the CLI must get them back."""
+    from kimodo_vla.vlm import backends
+    monkeypatch.delenv('https_proxy', raising=False)
+    monkeypatch.delenv('HTTPS_PROXY', raising=False)
+    monkeypatch.setenv('KVLA_API_HTTPS_PROXY', 'http://127.0.0.1:7890')
+    monkeypatch.setenv('ALL_PROXY', 'socks5://127.0.0.1:7891')
+    env = backends.CodexCliBackend.environment()
+    assert env['https_proxy'] == env['HTTPS_PROXY'] == 'http://127.0.0.1:7890' and 'ALL_PROXY' not in env
+    assert '127.0.0.1' in env['NO_PROXY']
+    monkeypatch.delenv('KVLA_API_HTTPS_PROXY')
+    monkeypatch.delenv('ALL_PROXY')
+    assert 'HTTPS_PROXY' not in backends.CodexCliBackend.environment()
