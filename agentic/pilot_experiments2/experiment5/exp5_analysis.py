@@ -150,34 +150,44 @@ def arm_details(run):
     return out
 
 
-def judge_cell(pattern):
+def judge_run(run, tools=None):
+    """One run folder judged both ways (cut at done, whole log) with staged readouts. ``tools`` (a dict, filled on
+    first use) keeps the judge's inputs across runs."""
     from kimodo_vla.agent.episode_log import load_episode
     from kimodo_vla.agent.judge import judge, value
-    from kimodo_vla.core.types import G1_JOINT_NAMES
-    from kimodo_vla.oracle.geometry import XmlFK
-    thresholds = json.loads((HERE.parent/'experiment3'/'exp3_thresholds.json').read_text())
-    grasp = json.loads((AGENTIC/'configs'/'grasp-loop.json').read_text())
-    fk = XmlFK(REPO/'kimodo_vla/skeleton/assets/g1skel34/xml/g1.xml', G1_JOINT_NAMES)
-    lifted_m = value(thresholds, 'lifted_height_m')
-    out = {}
+    tools = {} if tools is None else tools
+    if not tools:
+        from kimodo_vla.core.types import G1_JOINT_NAMES
+        from kimodo_vla.oracle.geometry import XmlFK
+        thresholds = json.loads((HERE.parent/'experiment3'/'exp3_thresholds.json').read_text())
+        tools.update({'thresholds': thresholds, 'grasp': json.loads((AGENTIC/'configs'/'grasp-loop.json').read_text()),
+                      'fk': XmlFK(REPO/'kimodo_vla/skeleton/assets/g1skel34/xml/g1.xml', G1_JOINT_NAMES),
+                      'lifted_m': value(thresholds, 'lifted_height_m')})
+    thresholds, grasp, fk, lifted_m = tools['thresholds'], tools['grasp'], tools['fk'], tools['lifted_m']
+    run = Path(run)
+    episode = load_episode(run)
+    t = done_time(run, episode)
+    full = judge(episode, thresholds, fk=fk, grasp_config=grasp)
+    cut_episode = cut_at(episode, t) if t is not None else episode
+    cut = judge(cut_episode, thresholds, fk=fk, grasp_config=grasp) if t is not None else full
+    lifted, reached = staged(cut_episode, lifted_m)
+    lifted_t, reached_t = staged(episode, lifted_m)
+    return {
+        'run': run.name, 'done_time': t,
+        'cut': {'success': bool(cut['success']), 'arena_success': bool(cut.get('arena_success')), 'lifted': lifted,
+                'reached_placement': reached, 'link': 'success' if cut['success'] else str(cut['link']), 'phase': cut.get('phase')},
+        'tail': {'success': bool(full['success']), 'arena_success': bool(full.get('arena_success')), 'lifted': lifted_t,
+                 'reached_placement': reached_t, 'link': 'success' if full['success'] else str(full['link']), 'phase': full.get('phase')},
+        **usage(run), **arm_details(run)}
+
+
+def judge_cell(pattern):
+    tools, out = {}, {}
     for run in sorted(p for p in RUNS.glob(pattern) if (p/'loop').is_dir()):
         match = EPISODE.search(run.name)
         if not match:
             continue
-        episode = load_episode(run)
-        t = done_time(run, episode)
-        full = judge(episode, thresholds, fk=fk, grasp_config=grasp)
-        cut_episode = cut_at(episode, t) if t is not None else episode
-        cut = judge(cut_episode, thresholds, fk=fk, grasp_config=grasp) if t is not None else full
-        lifted, reached = staged(cut_episode, lifted_m)
-        lifted_t, reached_t = staged(episode, lifted_m)
-        out[f'g{match[1]}r{match[2]}'] = {
-            'run': run.name, 'done_time': t,
-            'cut': {'success': bool(cut['success']), 'arena_success': bool(cut.get('arena_success')), 'lifted': lifted,
-                    'reached_placement': reached, 'link': 'success' if cut['success'] else str(cut['link']), 'phase': cut.get('phase')},
-            'tail': {'success': bool(full['success']), 'arena_success': bool(full.get('arena_success')), 'lifted': lifted_t,
-                     'reached_placement': reached_t, 'link': 'success' if full['success'] else str(full['link']), 'phase': full.get('phase')},
-            **usage(run), **arm_details(run)}
+        out[f'g{match[1]}r{match[2]}'] = judge_run(run, tools)
     return out
 
 

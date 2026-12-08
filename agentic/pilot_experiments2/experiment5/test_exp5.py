@@ -575,3 +575,59 @@ def test_program_cells_in_the_configuration(monkeypatch, tmp_path):
     commander = make_commander(cells['program_c'], config, None, 'pp_box')
     assert commander.limits == {**config['limits'], **config['commanders']['codex_gpt']['limits']}
     assert commander.path == tmp_path/'c'/'program.py' and not commander.tool
+
+
+def fake_dev_run(tmp_path, tool):
+    t4 = toy()
+    run = tmp_path/'exp5dev-pp_box-tool_codex-dcx-s90002'
+    (run/'loop').mkdir(parents=True)
+    o0 = copy.deepcopy(t4.OBS0)
+    o1 = {**copy.deepcopy(t4.OBS0), 'last_command': {'command': {'type': 'turn', 'left_deg': 10}, 'status': 'completed'}}
+    o2 = {**copy.deepcopy(t4.OBS0), 'last_command': {'command': {'type': 'walk', 'forward_m': 1.}, 'status': 'planner_refused',
+                                                    'error': 'too far'}}
+    block = {'grasp': {'faces': 'x'}} if tool else None
+    rows = [{'call': 0, 'time': .7, 'observation': o0, 'command': {'type': 'turn', 'left_deg': 10}, 'error': None},
+            {'call': 1, 'time': 2., 'observation': o1, 'command': None, 'error': 'invalid_command: x', 'raw': '{"type": "x"}',
+             'geometry_tool': block},
+            {'call': 2, 'time': 3., 'observation': o2, 'command': {'type': 'done'}, 'error': None, 'geometry_tool': block}]
+    (run/'loop'/'vlm.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+    return run
+
+
+@pytest.mark.parametrize('cell', ['a', 'b'])
+def test_write_program_interface(tmp_path, cell):
+    from exp5_arms import TOOL_NOTE
+    import exp5_write_program as w
+    config = load_config(CONFIG)
+    text = w.interface_text(cell, fake_dev_run(tmp_path, cell == 'b'), config)
+    assert w.COMMANDS_HEADER not in text and 'COMMANDS (act returns exactly one' in text
+    assert config['tasks']['pp_box']['task_text'] in text and 'def act' not in text and '`act(observation, error)`' in text
+    assert 'THE ROBOT' in text and 'Reply with one JSON command' not in text and '{observation}' not in text
+    assert (TOOL_NOTE in text) == (cell == 'b') and text.count('Sample observation') == (3 if cell == 'a' else 2)
+    assert ('geometry_tool' in text.split('SAMPLE OBSERVATIONS')[1]) == (cell == 'b')
+
+
+def test_write_program_summary_and_extraction(tmp_path):
+    import exp5_write_program as w
+    run = fake_dev_run(tmp_path, False)
+    judged = {'end_reason': 'commander_done', 'cut': {'lifted': True, 'reached_placement': False, 'success': False,
+                                                       'link': '3'}}
+    out = json.loads(w.episode_summary(run, judged))
+    assert [r['call'] for r in out['calls']] == [0, 1, 2]
+    assert out['calls'][0]['result']['status'] == 'completed' and out['calls'][1]['returned'] == '{"type": "x"}'
+    assert out['calls'][1]['error'] == 'invalid_command: x' and out['calls'][2]['result'] is None
+    assert out['readouts'] == {'lifted': True, 'reached_placement': False, 'success': False, 'failed_at': '3'}
+    assert w.extract_program('a\n```python\nx = 1\n```\nb\n```python\ndef act(o, e):\n    return None\n```\n') == \
+        'def act(o, e):\n    return None\n'
+    assert w.extract_program('no code') is None
+
+
+def test_write_program_codex_command(monkeypatch):
+    import exp5_write_program as w
+    monkeypatch.setenv('CODEX_BIN', '/x/codex')
+    first, _ = w.codex_command()
+    again, _ = w.codex_command('thread-1')
+    assert first[:2] == ['/x/codex', 'exec'] and again[:3] == ['/x/codex', 'exec', 'resume']
+    assert '--ephemeral' not in first and first[-1] == '-' and again[-2:] == ['thread-1', '-']
+    for cmd in (first, again):
+        assert 'model_reasoning_effort="medium"' in cmd and 'gpt-6.2-astra' in cmd and 'sandbox_mode="read-only"' in cmd
