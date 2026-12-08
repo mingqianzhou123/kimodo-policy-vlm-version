@@ -230,6 +230,15 @@ T2M-PLUS-2 没有挂 `/mnt/cfs`，实验 3、4 的运行备份读不到。所以
 - **和实验 4 原来那次比**（实验 4 记录：Gemini 第 2 级 27/30，失败的也是 g0r03、g0r05、g1r02）：30 个回合的成败逐回合相同，不一致的 0 个。这是“同一条件跑两次翻几个回合”在 Gemini 第 2 级上的一个读数：0 个。只有这一次重复；第 2 级里模型只管开合手和说完成，这个读数说明不了模型自己做决定多的组（工具组、反向组）跑两次会翻几个。
 - **工具组**：没跑完，12 个有效、18 个待重跑，**不出成功率，也不出任何结论**。**反向组**：0 个有效、30 个待跑。
 
+## 经 Codex CLI 的 gpt-6.2-astra（开跑前写定，2026-12-09）
+
+- **谁定的**：用户原话：“为什么不能用 codex？我的 codex 没有五小时限额，而且量大，适合我们做实验，就用 codex 来做我们这个实验试试”，以及“你可以在开发机上安装 codex 的 cli 版本，或者用我师兄说的CLIProxyAPI”。总控选官方 Codex CLI 这条路，不装 CLIProxyAPI 或任何第三方代理程序。之前“GPT 不跑”说的是按 token 花钱的 API；这条走用户自己的 ChatGPT 订阅登录，不走 API。
+- **装了什么**：T2M-PLUS-2 上从 OpenAI 的官方 GitHub 发布装了 `codex-cli 0.174.0`（`rust-v0.174.0` 的 `codex-x86_64-unknown-linux-musl.tar.gz`，sha256 f7244032…aca1，和发布页登记的相同），放在 `humanoidVLA/_local/tools/codex/`；`CODEX_HOME` 在 `humanoidVLA/_local/codex-home/`（权限 700）。总控在 Mac 上试通时用的是 0.167.1。登录由用户本人用设备码在自己的浏览器里完成；登录文件是凭据，不显示、不进日志和提交，只用 `codex login status` 确认。
+- **接法**：新增模型后端 `codex`（`kimodo_vla/vlm/backends.py` 的 `CodexCliBackend`）：每次调用起一个 `codex exec --ephemeral --skip-git-repo-check -s read-only -C <空目录> --json -o <回复文件> -c model_reasoning_effort="medium" -m gpt-6.2-astra -i <这一刻的相机图> -- "<提示词>" < /dev/null` 进程，超时 300 s。提示词、观测、回复的解析和别的模型完全一样（冻结的 c7dfe88 那一页，没为它改）。每次调用记 token 用量、耗时、Codex 版本、模型名，以及事件里助手回复以外的条目（它自己跑命令、读文件之类，单独标出；推理条目只计数）。新增的指令来源只加不改：`codex_gpt`（限值、最多 400 token 的设置同实验 3 的 `gpt` 条目；推理档位固定 medium、模型固定 gpt-6.2-astra），`tool_codex`（工具组，只换模型），`ladder1_codex`、`ladder2_codex`（实验 4 梯子第 1、2 级，代码不改，只换模型）。
+- **故障归类**：一次调用没有以助手回复结束（订阅用量限制、限流、登录失效、连不上、超时），记 `infra_failure` 和 `codex_failure`，回合按 `vlm_unreachable` 结束，算基础设施故障（和 402、地区拒收同一类）；驱动遇到就停、报告；受影响的回合移到 `infra-failed/`，不进任何统计。
+- **顺序**（每组固定 30 个、每个一次；开发布局上先接通检查 1–2 个回合，不是结果）：工具组 `tool_codex`（`--done-tail-s 6`）→ 第 1 级 `ladder1_codex` → 第 2 级 `ladder2_codex`（这两级照实验 4 不加 6 s 空跑）。跑完这三组停下报告；反向组和台阶 0 等用户看过再定。两张卡、每张最多 2 个回合，共 4 个同时跑。每组前查一次出口地区（SG）、查保活。
+- **限定语**：这是“经 Codex CLI 的 gpt-6.2-astra”，每次调用都带着 Codex 自己约 2.5 万 token 的指令，不是 API 上的裸模型；和实验 3 里经 API 的 GPT（9/30 个回合后停）以及 Gemini、27B 的数不能当成同一条件直接并排；单次运行、未重复。同一张图同一提示词两次回复不完全一样（总控在 Mac 上试过），所以逐回合复现不了。
+
 ## 花费（只对 Gemini，现在不能动）
 
 - 实验 5 累计上限 25 美元，含开发布局上最多 2 个回合的接通检查。

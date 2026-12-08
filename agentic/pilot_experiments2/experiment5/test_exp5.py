@@ -41,8 +41,18 @@ def test_config_extends_experiment_4():
         assert config[key] == base[key]
     assert {k: v for k, v in config['commanders'].items() if k in base['commanders']} == base['commanders']
     new = {k: v for k, v in config['commanders'].items() if k not in base['commanders']}
-    assert sorted(new) == ['reference_as_model', 'reference_as_model_table', 'reverse_check', 'reverse_check_table',
-                           'reverse_gem', 'reverse_q27', 'tool_check', 'tool_follower', 'tool_gem', 'tool_q27']
+    assert sorted(new) == ['codex_gpt', 'ladder1_codex', 'ladder2_codex', 'reference_as_model', 'reference_as_model_table',
+                           'reverse_check', 'reverse_check_table', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
+                           'tool_follower', 'tool_gem', 'tool_q27']
+    # the Codex entries: experiment 4's ladder steps and the tool arm with only the model swapped
+    for k in (1, 2):
+        a4 = {x: y for x, y in base['commanders'][f'ladder{k}_gem'].items() if x not in ('vlm', '_about', '_dir', 'file')}
+        a5 = {x: y for x, y in new[f'ladder{k}_codex'].items() if x not in ('vlm', '_about', '_dir', 'file')}
+        assert a4 == a5 and new[f'ladder{k}_codex']['vlm'] == 'codex_gpt'
+    assert {x: y for x, y in new['tool_codex'].items() if x not in ('vlm', '_about')} == \
+        {x: y for x, y in new['tool_gem'].items() if x not in ('vlm', '_about')}
+    gpt, codex = base['commanders']['gpt'], new['codex_gpt']
+    assert codex['limits'] == gpt['limits'] and codex['max_tokens'] == gpt['max_tokens'] and codex['api']['model'] == gpt['api']['model']
     assert new['tool_check'].get('audit_dry_runs') is True
     assert not any(new[k].get('audit_dry_runs') for k in ('tool_q27', 'tool_gem'))    # the audit is for checks only
     assert new['reference_as_model_table']['options'] == {**new['reference_as_model']['options'], 'extra_trigger_after_lift': True}
@@ -424,3 +434,45 @@ def test_a_billing_refusal_is_an_infrastructure_failure(monkeypatch):
     quota = backends.GeminiBackend(config, lambda *a: (429, {'error_body': 'insufficient_quota'}), sleep=lambda s: None).generate(
         Image.new('RGB', (4, 4)), 'p', 64)
     assert quota['infra_failure'] and quota['billing_refused']
+
+
+def test_codex_cli_backend_reads_the_event_stream_and_flags_failures(tmp_path, monkeypatch):
+    """The Codex CLI backend: reply text, usage, non-message items; a usage-limit or timeout call is infrastructure."""
+    import subprocess
+    from PIL import Image
+    from kimodo_vla.vlm import backends
+
+    class Done:
+        def __init__(self, stdout, code=0):
+            self.stdout, self.stderr, self.returncode = stdout, '', code
+
+    def ok(command, **kw):
+        if command[1] == '--version':
+            return Done('codex-cli 0.174.0\n')
+        assert command[1] == 'exec' and kw['stdin'] == subprocess.DEVNULL and '-i' in command and command[-2] == '--'
+        assert 'model_reasoning_effort="medium"' in command and command[command.index('-m')+1] == 'gpt-6.2-astra'
+        Path(command[command.index('-o')+1]).write_text('{"type": "done"}')
+        events = [{'type': 'item.completed', 'item': {'type': 'reasoning', 'text': '...'}},
+                  {'type': 'item.completed', 'item': {'type': 'command_execution', 'command': 'ls'}},
+                  {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': '{"type": "done"}'}},
+                  {'type': 'turn.completed', 'usage': {'input_tokens': 25500, 'cached_input_tokens': 20000, 'output_tokens': 50}}]
+        return Done('\n'.join(json.dumps(e) for e in events))
+    config = {'model': 'gpt-6.2-astra', 'reasoning_effort': 'medium', 'timeout_s': 60}
+    record = backends.CodexCliBackend(config, run=ok).generate(Image.new('RGB', (4, 4)), 'prompt', 400)
+    assert record['text'] == '{"type": "done"}' and not record['infra_failure']
+    assert record['input_tokens'] == 25500 and record['output_tokens'] == 50 and record['codex_version'] == 'codex-cli 0.174.0'
+    assert record['non_message_items'] == ['command_execution'] and record['reasoning_items'] == 1
+
+    def limited(command, **kw):
+        if command[1] == '--version':
+            return Done('codex-cli 0.174.0\n')
+        return Done(json.dumps({'type': 'turn.failed', 'error': {'message': "You've hit your usage limit."}}), code=1)
+    record = backends.CodexCliBackend(config, run=limited).generate(Image.new('RGB', (4, 4)), 'prompt', 400)
+    assert record['infra_failure'] and record['codex_failure'] and record['text'] == '' and 'usage limit' in record['error_summary']
+
+    def slow(command, **kw):
+        if command[1] == '--version':
+            return Done('codex-cli 0.174.0\n')
+        raise subprocess.TimeoutExpired(command, 60)
+    record = backends.CodexCliBackend(config, run=slow).generate(Image.new('RGB', (4, 4)), 'prompt', 400)
+    assert record['infra_failure'] and record['error_summary'].startswith('timeout')

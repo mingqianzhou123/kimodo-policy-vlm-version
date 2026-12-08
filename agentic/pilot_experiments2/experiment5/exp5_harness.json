@@ -132,6 +132,65 @@
     "extra_trigger_after_lift": true
    },
    "_about": "Stand-in for reverse_check_table: reference_as_model plus one hand_pose trigger right after the lift."
+  },
+  "codex_gpt": {
+   "kind": "vlm",
+   "limits": {
+    "_about": "Narrower than the shared limits, to what the kinematic planner carries out (2026-11-28): HITCH refused a 2.0 m straight walk (its per-request walking range is 2.0 m of footstep path, wbc/skills/walking/trajectory.py MAX_PATH_M; v1heft, three layouts), so a walk stops at 1.9 m; HITCH's pelvis height goes up to 0.79 m. The scripted commanders keep the shared limits.",
+    "walk_max_m": 1.9,
+    "pelvis_height_m": [
+     0.4,
+     0.79
+    ]
+   },
+   "planner": {
+    "name": "hitch"
+   },
+   "backend": "codex",
+   "page": "../experiment3/vlm-config.md",
+   "max_tokens": 400,
+   "api": {
+    "model": "gpt-6.2-astra",
+    "reasoning_effort": "medium",
+    "timeout_s": 300
+   },
+   "_about": "gpt-6.2-astra through the official Codex CLI signed in with the user's ChatGPT subscription (not the paid API; user 2026-12-09). Same prompt page (frozen c7dfe88), limits and planner as experiment 3's gpt entry; Codex adds its own instructions (about 25k input tokens per call), so this is not the bare model. Reasoning effort fixed at medium. Binary from $CODEX_BIN, sign-in from $CODEX_HOME."
+  },
+  "tool_codex": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "tool",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Tool arm with gpt-6.2-astra through Codex CLI (codex_gpt)."
+  },
+  "ladder1_codex": {
+   "kind": "ladder",
+   "file": "../experiment4/exp4_ladder.py",
+   "step": 1,
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Experiment 4's ladder step 1, unchanged, with gpt-6.2-astra through Codex CLI (codex_gpt) as the model."
+  },
+  "ladder2_codex": {
+   "kind": "ladder",
+   "file": "../experiment4/exp4_ladder.py",
+   "step": 2,
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Experiment 4's ladder step 2, unchanged, with gpt-6.2-astra through Codex CLI (codex_gpt) as the model."
   }
  }
 }
