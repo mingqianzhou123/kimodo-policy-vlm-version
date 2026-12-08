@@ -203,6 +203,58 @@
     "name": "hitch"
    },
    "_about": "Reverse arm with gpt-6.2-astra through Codex CLI (codex_gpt)."
+  },
+  "program_a": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "a",
+   "tool": false,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell A (no practice, no tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/a/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "program_b": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "b",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell B (no practice, tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/b/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "program_c": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "c",
+   "tool": false,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell C (8 practice episodes, no tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/c/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "program_d": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "d",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell D (8 practice episodes, tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/d/program.py) gives every command, full control as at step 0; limits of the model's entry."
   }
  }
 }

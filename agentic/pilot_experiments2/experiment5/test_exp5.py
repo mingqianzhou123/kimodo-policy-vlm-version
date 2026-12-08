@@ -41,8 +41,8 @@ def test_config_extends_experiment_4():
         assert config[key] == base[key]
     assert {k: v for k, v in config['commanders'].items() if k in base['commanders']} == base['commanders']
     new = {k: v for k, v in config['commanders'].items() if k not in base['commanders']}
-    assert sorted(new) == ['codex_gpt', 'ladder1_codex', 'ladder2_codex', 'reference_as_model', 'reference_as_model_table',
-                           'reverse_check', 'reverse_check_table', 'reverse_codex', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
+    assert sorted(new) == ['codex_gpt', 'ladder1_codex', 'ladder2_codex', 'program_a', 'program_b', 'program_c', 'program_d',
+                           'reference_as_model', 'reference_as_model_table', 'reverse_check', 'reverse_check_table', 'reverse_codex', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
                            'tool_follower', 'tool_gem', 'tool_q27']
     # the Codex entries: experiment 4's ladder steps and the tool arm with only the model swapped
     for k in (1, 2):
@@ -497,3 +497,81 @@ def test_codex_cli_gets_the_launchers_api_proxy(monkeypatch):
     monkeypatch.delenv('KVLA_API_HTTPS_PROXY')
     monkeypatch.delenv('ALL_PROXY')
     assert 'HTTPS_PROXY' not in backends.CodexCliBackend.environment()
+
+
+# ---- the added "write a program" control --------------------------------------------------------
+def write_program(tmp_path, body, cell='a'):
+    path = tmp_path/cell/'program.py'
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(body)
+    return path
+
+
+def test_program_wrapping_the_reference_places_the_box(tmp_path):
+    from exp5_program import ProgramCommander
+    t4 = toy()
+    config = load_config(CONFIG)
+    options = {**config['commanders']['scripted_hitch_main2']['options'], 'task': 'pp_box'}
+    path = write_program(tmp_path, f'from exp3_scripted import TaskScript\nS = TaskScript(**{options!r})\n'
+                                   'def act(observation, error):\n    return S.next(observation)\n')
+    commander = ProgramCommander(path, config['limits'], .05)
+    world = t4.World()
+    records = t4.run(commander, world)
+    assert world.box()['position'][2] == pytest.approx(.6477+.105)
+    assert all(r['source'] == 'program' and r['error'] is None for r in records)
+    assert records[-1]['command']['type'] == 'done' and 'geometry_tool' not in records[0]
+
+
+def test_program_with_the_tool_sees_the_tool_arms_block(tmp_path):
+    from exp5_program import ProgramCommander
+    from exp5_tool import tool_block
+    t4 = toy()
+    path = write_program(tmp_path, 'import json\nSEEN = []\ndef act(observation, error):\n'
+                                   '    SEEN.append(observation)\n    return None\n', 'b')
+    commander = ProgramCommander(path, load_config(CONFIG)['limits'], .05, tool=True)
+    record = commander.next(copy.deepcopy(t4.OBS0))
+    seen = commander.module.SEEN
+    assert record['command']['type'] == 'done'
+    assert seen[0]['geometry_tool'] == record['geometry_tool'] == tool_block(t4.OBS0, 'free', None)
+    assert 'geometry_tool' not in t4.OBS0 and seen[0]['task'] == t4.OBS0['task']   # a copy; the task line unchanged
+
+
+@pytest.mark.parametrize('body, code', [
+    ('def act(observation, error):\n    raise ValueError("no box")\n', 'program_error: ValueError: no box'),
+    ('import time\ndef act(observation, error):\n    while True:\n        time.sleep(.01)\n', 'program_timeout'),
+    ('def act(observation, error):\n    return 42\n', 'program_error: act returned int'),
+    ('def act(observation, error):\n    return {"type": "fly"}\n', None),
+    ('def act(observation, error)\n    return None\n', 'program_error: loading failed (SyntaxError'),
+])
+def test_program_failures_are_the_programs_own(tmp_path, body, code):
+    from exp5_program import ProgramCommander
+    t4 = toy()
+    commander = ProgramCommander(write_program(tmp_path, body), load_config(CONFIG)['limits'], .05, timeout_s=.3)
+    record = commander.next(copy.deepcopy(t4.OBS0))
+    assert record['command'] is None and record['error']
+    assert code is None or record['error'].startswith(code)
+    assert not record.get('infra_failure')
+
+
+def test_program_gets_the_refusal_and_may_return_json_text(tmp_path):
+    from exp5_program import ProgramCommander
+    t4 = toy()
+    path = write_program(tmp_path, 'GOT = []\ndef act(observation, error):\n    GOT.append(error)\n'
+                                   '    return \'{"type": "turn", "left_deg": 10}\'\n')
+    commander = ProgramCommander(path, load_config(CONFIG)['limits'], .05)
+    record = commander.next(copy.deepcopy(t4.OBS0), None, 'invalid_command: unknown type')
+    assert record['command']['type'] == 'turn' and record['error'] is None
+    assert commander.module.GOT == ['invalid_command: unknown type']
+
+
+def test_program_cells_in_the_configuration(monkeypatch, tmp_path):
+    from exp5_arms import make_commander
+    config = load_config(CONFIG)
+    cells = {k: v for k, v in config['commanders'].items() if k.startswith('program_')}
+    assert sorted(cells) == ['program_a', 'program_b', 'program_c', 'program_d']
+    assert [cells[f'program_{c}']['tool'] for c in 'abcd'] == [False, True, False, True]
+    write_program(tmp_path, 'def act(observation, error):\n    return None\n', 'c')
+    monkeypatch.setenv('KVLA_EXP5_PROGRAMS', str(tmp_path))
+    commander = make_commander(cells['program_c'], config, None, 'pp_box')
+    assert commander.limits == {**config['limits'], **config['commanders']['codex_gpt']['limits']}
+    assert commander.path == tmp_path/'c'/'program.py' and not commander.tool
