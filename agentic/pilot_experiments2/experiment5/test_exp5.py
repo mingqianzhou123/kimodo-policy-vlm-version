@@ -631,3 +631,39 @@ def test_write_program_codex_command(monkeypatch):
     assert '--ephemeral' not in first and first[-1] == '-' and again[-2:] == ['thread-1', '-']
     for cmd in (first, again):
         assert 'model_reasoning_effort="medium"' in cmd and 'gpt-6.2-astra' in cmd and 'sandbox_mode="read-only"' in cmd
+
+
+def test_write_program_check_on_the_samples(tmp_path):
+    import exp5_write_program as w
+    run = fake_dev_run(tmp_path, False)
+    good = write_program(tmp_path, 'def act(observation, error):\n    return {"type": "turn", "left_deg": 10}\n', 'good')
+    bad = write_program(tmp_path, 'def act(observation, error):\n    if observation.get("last_command"):\n'
+                                  '        raise KeyError("pelvis")\n    return {"type": "turn", "left_deg": 1}\n', 'bad')
+    assert w.check_program(good, run, False) == []
+    errors = w.check_program(bad, run, False)
+    assert len(errors) == 3 and errors[0].startswith('on the sample observation first: out_of_range')
+    assert 'program_error: KeyError' in errors[1] and 'Traceback' in errors[1]
+
+
+def test_write_program_selfcheck_rounds(tmp_path, monkeypatch):
+    import exp5_write_program as w
+    run = fake_dev_run(tmp_path, False)
+    monkeypatch.setenv('KVLA_EXP5_PROGRAMS', str(tmp_path/'programs'))
+    folder = tmp_path/'programs'/'a'
+    (folder/'empty').mkdir(parents=True)
+    (folder/'session.json').write_text(json.dumps({'cell': 'a', 'thread_id': 't', 'turns': 1}))
+    w.save_version(folder, 0, 'def act(observation, error):\n    return 1/0\n')
+    replies = iter(['```python\ndef act(observation, error)\n```', '```python\ndef act(observation, error):\n'
+                    '    return {"type": "turn", "left_deg": 10}\n```'])
+    prompts = []
+
+    def fake_codex(folder_, k, prompt, session=None):
+        prompts.append((k, session, prompt))
+        return next(replies), session, [], None
+    monkeypatch.setattr(w, 'run_codex', fake_codex)
+    assert w.selfcheck('a', run) is True
+    session = json.loads((folder/'session.json').read_text())
+    assert [len(r['errors']) > 0 for r in session['selfchecks'][0]] == [True, True, False] and session['turns'] == 3
+    assert [p[:2] for p in prompts] == [(1, 't'), (2, 't')] and 'ZeroDivisionError' in prompts[0][2]
+    assert 'nothing was simulated' in prompts[0][2] and 'SyntaxError' in prompts[1][2]
+    assert (folder/'versions'/'v2.py').read_text() == (folder/'program.py').read_text()

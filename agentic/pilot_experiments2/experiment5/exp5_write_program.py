@@ -5,7 +5,14 @@ Codex never touches files: the whole interface is in the prompt, and it replies 
 block, which is saved here. Practice continues the same Codex session (``codex exec resume``) with one episode's
 summary. Every prompt, every Codex event and every program version is kept in the cell's folder.
 
+Self-check (no simulator; coordinator 2026-12-09, all four cells, after writing): the saved program is loaded and called
+on the sample observations Codex was given, each in a fresh load, in a separate process with a time limit; only
+whether it loads, returns a valid command and keeps to the time limit is looked at. Any error text goes back to the same
+session verbatim, at most 3 rounds; no simulator result and nothing about success is given. A program still failing
+after 3 rounds goes to evaluation as it is.
+
     python agentic/pilot_experiments2/experiment5/exp5_write_program.py write --cell a --samples <dev run folder>
+    python agentic/pilot_experiments2/experiment5/exp5_write_program.py selfcheck --cell a --samples <dev run folder>
     python agentic/pilot_experiments2/experiment5/exp5_write_program.py revise --cell c --practice-run <dev run folder>
     python agentic/pilot_experiments2/experiment5/exp5_write_program.py interface --cell b --samples <dev run folder>
 
@@ -220,33 +227,89 @@ def write(cell, run):
                       'chars': len(program or '')}))
 
 
+SELFCHECK_ROUNDS = 3
+
+
+def check_program(path, run, tool):
+    """The saved program on the sample observations (each in a fresh load): a list of error texts, empty when it
+    loads, returns a valid command or None and keeps to the time limit on every sample."""
+    from exp5_program import ProgramCommander
+    config = load_config(CONFIG)
+    limits = {**config.get('limits', {}), **config['commanders']['codex_gpt'].get('limits', {})}
+    errors = []
+    for kind, o in samples(run, tool):
+        commander = ProgramCommander(path, limits, 1.)       # tool=False: the sample already has its block
+        commander.rest_z = 0.
+        record = commander.next(o)
+        if record['error'] is not None:
+            errors.append(f'on the sample observation {kind}: {record["error"]}'
+                          + (f'\n{record["traceback"]}' if record.get('traceback') else ''))
+    return errors
+
+
+def selfcheck(cell, run, timeout_s=120):
+    folder = cell_folder(cell)
+    session = json.loads((folder/'session.json').read_text())
+    rounds = []                 # this self-check's rounds (C, D: once after writing, once after the last revision)
+    session.setdefault('selfchecks', []).append(rounds)
+    while True:
+        program = (folder/'program.py').read_text() if (folder/'program.py').exists() else ''
+        if not program.strip():
+            errors = ['your reply had no ```python code block, so there is no program']
+        else:
+            try:
+                done = subprocess.run([sys.executable, str(Path(__file__).resolve()), 'check', '--cell', cell,
+                                       '--samples', str(run)], capture_output=True, text=True, timeout=timeout_s,
+                                      cwd=folder/'empty', env={**os.environ, 'KVLA_EXP5_PROGRAMS': str(folder.parent)})
+                errors = json.loads(done.stdout.strip().splitlines()[-1]) if done.returncode == 0 else \
+                    [f'the check process failed: {done.stderr[-1500:]}']
+            except subprocess.TimeoutExpired:
+                errors = [f'loading and calling the program on the samples took more than {timeout_s} s']
+        rounds.append({'version': session['turns']-1, 'errors': errors})
+        (folder/'session.json').write_text(json.dumps(session))
+        if not errors or len(rounds) > SELFCHECK_ROUNDS:
+            print(json.dumps({'cell': cell, 'selfcheck_rounds': len(rounds)-1, 'passed': not errors}))
+            return not errors
+        k = session['turns']
+        prompt = ('Your program was loaded and called on the sample observations given above (nothing was simulated). '
+                  'It failed:\n\n' + '\n\n'.join(errors) + '\n\nFix it and reply with the whole program in one '
+                  '```python code block.')
+        reply, _, _, failure = run_codex(folder, k, prompt, session=session['thread_id'])
+        session['turns'] = k+1
+        (folder/'session.json').write_text(json.dumps(session))
+        if failure:
+            raise SystemExit(f'Codex failed: {failure}')
+        save_version(folder, k, extract_program(reply))
+
+
 def revise(cell, run):
     import exp5_analysis
     folder = cell_folder(cell)
     session = json.loads((folder/'session.json').read_text())
-    k = session['turns']
+    k, n = session['turns'], session.get('practice', 0)+1
     judged = exp5_analysis.judge_run(run)
     summary = episode_summary(run, judged)
-    prompt = (f'Practice episode {k} of 8 with your current program has ended (a practice layout, not one you will '
+    prompt = (f'Practice episode {n} of 8 with your current program has ended (a practice layout, not one you will '
               'be evaluated on). Its summary follows: every call with what your program returned (or its error) and '
               'the result reported in the next observation, how the episode ended, and whether the box was lifted, '
               'reached the placement and was placed successfully. Revise the program and reply with the whole program '
               f'in one ```python code block.\n\nSUMMARY\n{summary}\n')
     reply, thread, _, failure = run_codex(folder, k, prompt, session=session['thread_id'])
-    session.update(turns=k+1, failure=failure, last_practice_run=Path(run).name)
+    session.update(turns=k+1, practice=n, failure=failure, last_practice_run=Path(run).name)
     (folder/'session.json').write_text(json.dumps(session))
     with (folder/'practice.jsonl').open('a') as f:
-        f.write(json.dumps({'k': k, 'run': Path(run).name, 'readouts': json.loads(summary)['readouts']})+'\n')
+        f.write(json.dumps({'practice': n, 'turn': k, 'run': Path(run).name,
+                            'readouts': json.loads(summary)['readouts']})+'\n')
     if failure:
         raise SystemExit(f'Codex failed: {failure}')
     program = extract_program(reply)
     save_version(folder, k, program)
-    print(json.dumps({'cell': cell, 'k': k, 'program': program is not None, 'chars': len(program or '')}))
+    print(json.dumps({'cell': cell, 'practice': n, 'turn': k, 'program': program is not None, 'chars': len(program or '')}))
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('action', choices=['interface', 'write', 'revise'])
+    p.add_argument('action', choices=['interface', 'write', 'selfcheck', 'check', 'revise'])
     p.add_argument('--cell', required=True, choices=['a', 'b', 'c', 'd'])
     p.add_argument('--samples', help='development run whose call log gives the sample observations')
     p.add_argument('--practice-run', help='the practice episode to summarize (revise)')
@@ -255,6 +318,10 @@ def main():
         print(interface_text(a.cell, a.samples))
     elif a.action == 'write':
         write(a.cell, a.samples)
+    elif a.action == 'selfcheck':
+        selfcheck(a.cell, a.samples)
+    elif a.action == 'check':      # run by selfcheck in its own process
+        print(json.dumps(check_program(cell_folder(a.cell)/'program.py', a.samples, a.cell in TOOL_CELLS)))
     else:
         revise(a.cell, a.practice_run)
 
