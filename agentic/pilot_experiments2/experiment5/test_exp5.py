@@ -409,3 +409,18 @@ def test_a_region_refusal_is_an_infrastructure_failure(monkeypatch):
     other = backends.GeminiBackend(config, lambda *a: (400, {'error_body': 'bad request'}), sleep=lambda s: None).generate(
         Image.new('RGB', (4, 4)), 'p', 64)
     assert not other['infra_failure'] and 'region_refused' not in other
+
+
+def test_a_billing_refusal_is_an_infrastructure_failure(monkeypatch):
+    """402 'prepayment credits are depleted' is the account, not the model: infra_failure, not an invalid reply."""
+    from PIL import Image
+    from kimodo_vla.vlm import backends
+    monkeypatch.setenv('GEMINI_API_KEY', 'AIzaSECRETSECRET')
+    config = {'model': 'm', 'base_url': 'https://example.invalid/v1beta', 'request': {}, 'transport_retries': 4}
+    body = '{"error": {"code": 402, "message": "Your prepayment credits are depleted."}}'
+    record = backends.GeminiBackend(config, lambda *a: (402, {'error_body': body}), sleep=lambda s: None).generate(
+        Image.new('RGB', (4, 4)), 'p', 64)
+    assert record['infra_failure'] and record['billing_refused'] and record['transport_retries'] == 0
+    quota = backends.GeminiBackend(config, lambda *a: (429, {'error_body': 'insufficient_quota'}), sleep=lambda s: None).generate(
+        Image.new('RGB', (4, 4)), 'p', 64)
+    assert quota['infra_failure'] and quota['billing_refused']

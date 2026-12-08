@@ -142,6 +142,11 @@ class ApiBackend:
             # API use."): the route, not the model's reply. Ends the episode as an infrastructure failure (experiment 5,
             # 2026-12-08: the dev boxes' proxy left from Hong Kong).
             record['infra_failure'] = record['region_refused'] = True
+        body_text = str((response or {}).get('error_body', '')).lower()
+        if status == 402 or (status in (400, 403, 429) and any(w in body_text for w in ('credits are depleted', 'prepayment', 'billing', 'insufficient_quota', 'no credits'))):
+            # The account cannot pay (Gemini 402 "Your prepayment credits are depleted", OpenAI "insufficient_quota"): the
+            # account, not the model's reply. Ends the episode as an infrastructure failure (experiment 5, 2026-12-09).
+            record['infra_failure'] = record['billing_refused'] = True
         if status != 200:
             record['error_summary'] = redacted((response or {}).get('error_body', ''), self.key)[:300]
             record['response'] = {k: redacted(v, self.key) for k, v in (response or {}).items()}
