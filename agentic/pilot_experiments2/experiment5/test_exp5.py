@@ -394,3 +394,18 @@ def test_over_board_uses_the_turned_board():
 def test_tool_note_says_contact_does_not_hold():
     from exp5_arms import TOOL_NOTE
     assert 'only touches the face and presses on it with no force' in TOOL_NOTE
+
+
+def test_a_region_refusal_is_an_infrastructure_failure(monkeypatch):
+    """Gemini's 400 'User location is not supported' is the route, not the model: infra_failure, not an invalid reply."""
+    from PIL import Image
+    from kimodo_vla.vlm import backends
+    monkeypatch.setenv('GEMINI_API_KEY', 'AIzaSECRETSECRET')
+    config = {'model': 'm', 'base_url': 'https://example.invalid/v1beta', 'request': {}, 'transport_retries': 4}
+    body = '{"error": {"code": 400, "message": "User location is not supported for the API use.", "status": "FAILED_PRECONDITION"}}'
+    record = backends.GeminiBackend(config, lambda *a: (400, {'error_body': body}), sleep=lambda s: None).generate(
+        Image.new('RGB', (4, 4)), 'p', 64)
+    assert record['infra_failure'] and record['region_refused'] and record['transport_retries'] == 0
+    other = backends.GeminiBackend(config, lambda *a: (400, {'error_body': 'bad request'}), sleep=lambda s: None).generate(
+        Image.new('RGB', (4, 4)), 'p', 64)
+    assert not other['infra_failure'] and 'region_refused' not in other

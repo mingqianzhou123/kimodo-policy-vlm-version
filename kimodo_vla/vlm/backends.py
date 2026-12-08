@@ -137,6 +137,11 @@ class ApiBackend:
                   'model_version': None, 'request': self.config.get('request', {}),
                   'transport_retries': len(failures), 'transport_failures': failures,
                   'infra_failure': status in TRANSIENT}
+        if status in (400, 403) and 'location is not supported' in str((response or {}).get('error_body', '')).lower():
+            # The service refuses the region the request leaves from (Gemini: "User location is not supported for the
+            # API use."): the route, not the model's reply. Ends the episode as an infrastructure failure (experiment 5,
+            # 2026-12-08: the dev boxes' proxy left from Hong Kong).
+            record['infra_failure'] = record['region_refused'] = True
         if status != 200:
             record['error_summary'] = redacted((response or {}).get('error_body', ''), self.key)[:300]
             record['response'] = {k: redacted(v, self.key) for k, v in (response or {}).items()}
