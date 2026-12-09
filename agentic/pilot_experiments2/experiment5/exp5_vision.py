@@ -289,6 +289,19 @@ def leaks(prompt, objects, tol=1e-3):
     return hits
 
 
+def moved_objects(objects, shift=.37, turn=.21):
+    """A copy of the object truth with every number changed (added ``shift``, quaternion parts ``turn``)."""
+    def walk(x):
+        if isinstance(x, dict):
+            return {k: walk(v) for k, v in x.items()}
+        if isinstance(x, (list, tuple)):
+            return [walk(v) for v in x]
+        if isinstance(x, (int, float)) and not isinstance(x, bool):
+            return x+shift
+        return x+'(moved)' if isinstance(x, str) else x
+    return [walk(o) for o in objects]
+
+
 def obj(observation, name):
     return next((o for o in observation.get('objects', []) if o['name'] == name), None)
 
@@ -341,6 +354,9 @@ class VisionCheck(VisionCommander):
         shown = self.shown(observation, camera_block(K, R, t))
         prompt = fill(self.template, shown, None)
         row['leaks'] = leaks(prompt, observation.get('objects', []))
+        # the decisive check: the same decision with every object moved (and turned) gives the same text, byte for byte
+        moved = {**observation, 'objects': moved_objects(observation.get('objects', []))}
+        row['prompt_independent_of_objects'] = fill(self.template, self.shown(moved, camera_block(K, R, t)), None) == prompt
         if not (self.loop.run/'loop'/'vision_prompt_example.txt').exists():
             (self.loop.run/'loop'/'vision_prompt_example.txt').write_text(prompt)
         record = self.reference.next(observation, image, error)

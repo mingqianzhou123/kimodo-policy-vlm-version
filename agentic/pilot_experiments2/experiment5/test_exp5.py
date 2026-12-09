@@ -818,3 +818,13 @@ def test_vision_config_entries():
     for name in ('vision_codex', 'vision_check'):
         spec = config['commanders'][name]
         assert spec['vision'] is True and spec['vlm'] == 'codex_gpt' and spec['file'] == 'exp5_arms.py'
+
+
+def test_vision_prompt_does_not_depend_on_objects(tmp_path):
+    import exp5_vision as v
+    c = v.VisionCommander(None, None, frozen_prompt(), 'board')
+    o = vision_observation()
+    camera = v.camera_block(*camera_pose())
+    moved = {**o, 'objects': v.moved_objects(o['objects'])}
+    assert moved['objects'][0]['position'][0] != o['objects'][0]['position'][0]
+    assert v.fill(c.template, c.shown(o, camera), None) == v.fill(c.template, c.shown(moved, camera), None)
