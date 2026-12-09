@@ -255,6 +255,31 @@
     "name": "hitch"
    },
    "_about": "Write-a-program control, cell D (8 practice episodes, tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/d/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "vision_codex": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "vision",
+   "vlm": "codex_gpt",
+   "vision": true,
+   "board_sentence": null,
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "The 'see the positions yourself' cell (README '加一组：自己看位置'): full control with gpt-6.2-astra through Codex CLI (codex_gpt's backend, limits and frozen prompt, changed only as exp5_vision.vision_template says); no object poses; head camera image, the camera's pose (from the robot's measured body pose) and intrinsics; depth through the model's measure requests (own budget). vision: the launcher sets COMMAND_VISION (depth and live camera pose in every capture). board_sentence: fixed on a development image before the formal run."
+  },
+  "vision_check": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "vision_check",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "vision": true,
+   "board_sentence": null,
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Development check of the vision cell, no model: the reference drives; at every capture the box's and the target board's true centres are projected with the computed camera pose and measured there (truth only to check the conversion), and the prompt the model would get is scanned for object-truth numbers (loop/vision_check.jsonl)."
   }
  }
 }

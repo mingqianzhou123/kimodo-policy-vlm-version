@@ -361,13 +361,16 @@ class ReferenceAsModel:
 
 def make_commander(spec, config, make, task):
     """Built by serve_oracle.py for a commander of kind 'ladder' whose file is this one: ``arm`` ('tool',
-    'reverse' or 'program', the last one in exp5_program.py), the model ``vlm`` and the reference ``reference`` (names in the configuration), ``thresholds``."""
+    'reverse', 'program' (exp5_program.py), 'vision' or 'vision_check' (exp5_vision.py)), the model ``vlm`` and the reference ``reference`` (names in the configuration), ``thresholds``."""
     import json
     if task != 'pp_box':
         raise ValueError('Experiment 5 is built for P&PBox only')
     if spec['arm'] == 'program':        # the added "write a program" control (exp5_program.py)
         from exp5_program import make_program_commander
         return make_program_commander(spec, config)
+    if spec['arm'] in ('vision', 'vision_check'):    # the added "see the positions yourself" cell (exp5_vision.py)
+        from exp5_vision import make_vision_commander
+        return make_vision_commander(spec, config, make)
     commanders = config['commanders']
     vlm, reference = make(commanders[spec['vlm']]), make(commanders[spec['reference']])
     thresholds = json.loads((Path(spec['_dir'])/spec['thresholds']).read_text())

@@ -43,7 +43,7 @@ def test_config_extends_experiment_4():
     new = {k: v for k, v in config['commanders'].items() if k not in base['commanders']}
     assert sorted(new) == ['codex_gpt', 'ladder1_codex', 'ladder2_codex', 'program_a', 'program_b', 'program_c', 'program_d',
                            'reference_as_model', 'reference_as_model_table', 'reverse_check', 'reverse_check_table', 'reverse_codex', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
-                           'tool_follower', 'tool_gem', 'tool_q27']
+                           'tool_follower', 'tool_gem', 'tool_q27', 'vision_check', 'vision_codex']
     # the Codex entries: experiment 4's ladder steps and the tool arm with only the model swapped
     for k in (1, 2):
         a4 = {x: y for x, y in base['commanders'][f'ladder{k}_gem'].items() if x not in ('vlm', '_about', '_dir', 'file')}
@@ -667,3 +667,154 @@ def test_write_program_selfcheck_rounds(tmp_path, monkeypatch):
     assert [p[:2] for p in prompts] == [(1, 't'), (2, 't')] and 'ZeroDivisionError' in prompts[0][2]
     assert 'nothing was simulated' in prompts[0][2] and 'SyntaxError' in prompts[1][2]
     assert (folder/'versions'/'v2.py').read_text() == (folder/'program.py').read_text()
+
+
+# ---- the "see the positions yourself" cell ------------------------------------------------------------
+def frozen_prompt():
+    from kimodo_vla.agent.commander import load_prompt
+    return load_prompt(HERE.parent/'experiment3'/'vlm-config.md')
+
+
+def test_vision_template_changes_only_the_named_parts():
+    import exp5_vision as v
+    frozen = frozen_prompt()
+    t = v.vision_template(frozen)
+    assert v.OBSERVATION_OLD not in t and v.OBSERVATION_NEW in t
+    assert 'THE CAMERA' in t and '"type": "measure"' in t and '"note": {"box": [x, y, z]}' in t
+    lines = t.split('\n')
+    done = next(i for i, line in enumerate(lines) if line.startswith('{"type": "done"}'))
+    assert lines[done+1].startswith('{"type": "measure"')
+    # removing the additions gives the frozen template back
+    back = (t.replace(v.CAMERA_SECTION, '').replace(v.NOTE_SECTION, '').replace(v.MEASURE_LINE, '')
+            .replace(v.OBSERVATION_NEW, v.OBSERVATION_OLD))
+    assert back == frozen
+
+
+def camera_pose(yaw_deg=30., pitch_deg=40.):
+    from scipy.spatial.transform import Rotation
+    # optical frame: x right, y down, z forward; looking along the robot's heading, tilted down by pitch
+    base = np.array([[0., 0., 1.], [-1., 0., 0.], [0., -1., 0.]])      # columns: right=-y, down=-z, forward=+x
+    R = Rotation.from_euler('zy', [yaw_deg, pitch_deg], degrees=True).as_matrix() @ base
+    return np.array([[243.2, 0, 320], [0, 243.2, 240], [0, 0, 1.]]), R, np.array([-1.5, -5., 1.27])
+
+
+def test_vision_measure_inverts_project():
+    import exp5_vision as v
+    K, R, t = camera_pose()
+    point = t + R @ np.array([.2, .1, 1.4])
+    u, vv, z = v.project(point, K, R, t)
+    depth = np.full((480, 640), np.nan)
+    depth[int(round(vv))-1:int(round(vv))+2, int(round(u))-1:int(round(u))+2] = z
+    p, d = v.measure(depth, K, R, t, u, vv)
+    assert np.allclose(p, point, atol=1e-6) and abs(d-z) < 1e-9
+    assert v.measure(np.full((480, 640), np.nan), K, R, t, u, vv) is None
+    block = v.camera_block(K, R, t)
+    assert np.allclose(block['forward'], R[:, 2], atol=1e-4) and block['fx'] == 243.2
+
+
+def test_vision_check_pixels_and_note():
+    import exp5_vision as v
+    from kimodo_vla.agent.commands import CommandError
+    assert v.check_pixels({'type': 'measure', 'pixels': [[0, 0], [639, 479]]}) == [(0., 0.), (639., 479.)]
+    for bad in ({'type': 'measure', 'pixels': []}, {'type': 'measure', 'pixels': [[640, 0]]},
+                {'type': 'measure', 'pixels': [[1, 2, 3]]}, {'type': 'measure', 'pixels': [[1, 2]]*9},
+                {'type': 'measure', 'pixels': [[1, 2]], 'extra': 1}):
+        with pytest.raises(CommandError):
+            v.check_pixels(bad)
+    assert v.note_box('{"type": "done", "note": {"box": [1, 2, 3]}}') == [1., 2., 3.]
+    assert v.note_box('{"type": "done", "note": {"box": null}}') is None
+    # the frozen check accepts and drops the note
+    from kimodo_vla.agent.commands import parse
+    assert parse('{"type": "turn", "left_deg": 10, "note": {"box": [1, 2, 3]}}') == {'type': 'turn', 'left_deg': 10.}
+
+
+def test_vision_leaks_finds_truth_numbers():
+    import exp5_vision as v
+    objects = [{'name': 'box', 'position': [-0.41559, -5.6065, 0.8496], 'size': [0.21, 0.21, 0.21]}]
+    assert v.leaks('{"robot": {"pelvis": [-1.59, -4.99, 0.78]}, "n": 12}', objects) == []
+    hits = v.leaks('x [-0.416, -5.607, 0.85] size 0.21 and 3e-2', objects)
+    assert [h['printed'] for h in hits] == ['-0.416', '-5.607', '0.85', '0.21']
+    box = {'position': [0, 0, 1.], 'quat_wxyz': [1, 0, 0, 0], 'size': [.2, .2, .2]}
+    assert abs(v.box_surface_distance([0, 0, 1.1], box)) < 1e-9 and abs(v.box_surface_distance([0, 0, 1.15], box)-.05) < 1e-9
+    assert abs(v.box_surface_distance([0, 0, 1.], box)-.1) < 1e-9
+
+
+class FakeBackend:
+    name = 'codex'
+
+    def __init__(self, replies):
+        self.replies, self.prompts = list(replies), []
+
+    def generate(self, image, prompt, max_tokens):
+        self.prompts.append(prompt)
+        return {'text': self.replies.pop(0), 'latency_s': .1, 'input_tokens': 10, 'output_tokens': 2}
+
+
+def vision_loop(tmp_path, time_s=3.):
+    import types
+    K, R, t = camera_pose()
+    (tmp_path/'loop').mkdir(parents=True, exist_ok=True)
+    depth = np.full((480, 640), 1.5, dtype=np.float32)
+    np.savez_compressed(tmp_path/'loop'/'capture-000.npz', rgb=np.zeros((480, 640, 3), np.uint8), K=K,
+                        camera_position=np.zeros(3), camera_rotation=np.eye(3), time=10.+time_s,
+                        camera_position_live=t, camera_rotation_live=R, depth=depth)
+    return types.SimpleNamespace(run=tmp_path, start_time=10.)
+
+
+def vision_observation(time_s=3.):
+    return {'task': 'Pick up the box from the table and put it on the shelf.', 'time_s': time_s,
+            'budget': {'commands_left': 40, 'time_left_s': None},
+            'robot': {'pelvis': [-1.5, -5., .78], 'heading_deg': 0., 'hands': {'left': 'open', 'right': 'open'}},
+            'objects': [{'name': 'box', 'position': [-0.41559, -5.6065, 0.8496]}], 'last_command': None,
+            'recent_commands': []}
+
+
+def test_vision_commander_measures_then_commands(tmp_path):
+    import exp5_vision as v
+    backend = FakeBackend(['{"type": "measure", "pixels": [[320, 240], [10, 10]], "note": {"box": null}}',
+                           '{"type": "walk", "forward_m": 0.5, "left_m": 0, "note": {"box": [-0.4, -5.6, 0.85]}}'])
+    c = v.VisionCommander(backend, None, frozen_prompt(), 'Put it on the lowest board.')
+    c.bind(vision_loop(tmp_path))
+    record = c.next(vision_observation(), image=None, error=None)
+    assert record['command']['type'] == 'walk' and record['error'] is None
+    assert record['vision'] == {'model_call': 1, 'measured_before': 1, 'note_box': [-0.4, -5.6, 0.85]}
+    first, second = backend.prompts
+    assert '-0.416' not in first and '0.85' not in first.split('OBSERVATION')[1]      # no object truth
+    assert 'Put it on the lowest board.' in first and '"measures_left": 30' in first and '"measurements": []' in first
+    assert '"measures_left": 29' in second and '"call": 0' in second and '"time_s": 3.0' in second
+    rows = [json.loads(line) for line in (tmp_path/'loop'/'vision.jsonl').read_text().splitlines()]
+    assert [r['kind'] for r in rows] == ['measure', 'command']
+    K, R, t = camera_pose()
+    assert np.allclose(rows[0]['results'][0]['point'], t+1.5*R[:, 2], atol=1e-3)
+
+
+def test_vision_commander_measure_limits(tmp_path):
+    import exp5_vision as v
+    m = '{"type": "measure", "pixels": [[320, 240]]}'
+    c = v.VisionCommander(FakeBackend([m]*4), None, frozen_prompt(), 'board')
+    c.bind(vision_loop(tmp_path))
+    record = c.next(vision_observation(), None, None)
+    assert record['command'] is None and record['error'].startswith('measure_limit') and c.measures_used == 3
+    c = v.VisionCommander(FakeBackend([m, '{"type": "done"}']), None, frozen_prompt(), 'board')
+    c.bind(vision_loop(tmp_path/'b'))
+    c.measures_used = v.MEASURE_BUDGET
+    record = c.next(vision_observation(), None, None)
+    assert record['error'].startswith('measure_limit: the 30')
+    bad = v.VisionCommander(FakeBackend(['{"type": "measure", "pixels": [[700, 1]]}']), None, frozen_prompt(), 'board')
+    bad.bind(vision_loop(tmp_path/'c'))
+    assert bad.next(vision_observation(), None, None)['error'].startswith('measure_pixels')
+
+
+def test_vision_commander_refuses_a_stale_capture(tmp_path):
+    import exp5_vision as v
+    c = v.VisionCommander(FakeBackend(['{"type": "done"}']), None, frozen_prompt(), 'board')
+    c.bind(vision_loop(tmp_path, time_s=3.))
+    with pytest.raises(RuntimeError):
+        c.next(vision_observation(time_s=5.), None, None)
+
+
+def test_vision_config_entries():
+    config = load_config(CONFIG)
+    for name in ('vision_codex', 'vision_check'):
+        spec = config['commanders'][name]
+        assert spec['vision'] is True and spec['vlm'] == 'codex_gpt' and spec['file'] == 'exp5_arms.py'

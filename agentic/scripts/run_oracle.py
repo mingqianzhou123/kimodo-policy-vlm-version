@@ -41,6 +41,16 @@ def sha(p):
         return hashlib.file_digest(f,'sha256').hexdigest()
 
 
+def command_vision(a):
+    """Experiment 5's "see the positions yourself" cell: a commander whose spec has ``vision`` makes every command-loop
+    capture also keep the depth image and the camera pose computed from the robot's measured body pose
+    (agentic/arena/command_loop.py, ``vision_extras``). Off for every other commander."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0,str(REPO))
+    from kimodo_vla.agent.commander import load_config
+    return bool(load_config(a.command_loop)['commanders'][a.commander].get('vision'))
+
+
 def command_attach(a):
     """Experiment 4's step 4: a commander whose spec has ``attach_box`` makes the simulator fix the box to the hands
     while both are closed with the wrists in the box's graspable region (agentic/arena/command_loop.py). The region is
@@ -322,6 +332,7 @@ def main():
     if a.command_loop:env.update(COMMAND_LOOP='1',COMMAND_TASK=a.task)
     attach=command_attach(a) if a.command_loop else None
     if attach:env['COMMAND_ATTACH']=json.dumps(attach)
+    if a.command_loop and command_vision(a):env.update(COMMAND_VISION='1',ENABLE_DEPTH='1')
     if a.carry_goal:env['KVLA_GRASP_KEEP_RUNNING']='1'   # success no longer ends the episode
     if hammer:env['GRASP_TASK']='hammer'
     if a.start_at_stance:
