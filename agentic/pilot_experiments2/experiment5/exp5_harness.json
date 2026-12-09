@@ -262,7 +262,7 @@
    "arm": "vision",
    "vlm": "codex_gpt",
    "vision": true,
-   "board_sentence": null,
+   "board_sentence": "The box goes on the shelf's second board from the floor (the board just above the lowest one).",
    "planner": {
     "name": "hitch"
    },
@@ -275,7 +275,7 @@
    "vlm": "codex_gpt",
    "reference": "scripted_hitch_main2",
    "vision": true,
-   "board_sentence": null,
+   "board_sentence": "The box goes on the shelf's second board from the floor (the board just above the lowest one).",
    "planner": {
     "name": "hitch"
    },
