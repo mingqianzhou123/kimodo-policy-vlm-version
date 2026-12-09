@@ -828,3 +828,10 @@ def test_vision_prompt_does_not_depend_on_objects(tmp_path):
     moved = {**o, 'objects': v.moved_objects(o['objects'])}
     assert moved['objects'][0]['position'][0] != o['objects'][0]['position'][0]
     assert v.fill(c.template, c.shown(o, camera), None) == v.fill(c.template, c.shown(moved, camera), None)
+
+
+def test_vision_prompt_file_matches_the_code():
+    import exp5_vision as v
+    text = (HERE/'vision-prompt.txt').read_text()
+    assert text.split('\n\n', 1)[1] == v.vision_template(frozen_prompt())
+    assert load_config(CONFIG)['commanders']['vision_codex']['board_sentence'] in text.split('\n\n', 1)[0]
