@@ -10,8 +10,10 @@ any episode that differs from the committed table is printed (the tables are not
 are given for them as well.
 """
 import argparse
+from collections import Counter
 import json
 from pathlib import Path
+import re
 import sys
 
 import numpy as np
@@ -66,6 +68,69 @@ def handover_time(episode, name):
     return closing[0]['time'] if closing else None
 
 
+BOX_HALF_M = .105     # P&PBox's box is 0.21 m on each side (the observation's size)
+REASON = re.compile(r'"reason":\s*"([A-Za-z_]+)"')
+
+
+def yaw_of(quat_wxyz):
+    w, x, y, z = quat_wxyz
+    return float(np.arctan2(2*(w*z+x*y), 1-2*(y*y+z*z)))
+
+
+def wrists_vs_box(step):
+    """README (added 2026-12-11 at 总控's request, before running): where each wrist is against the box. Of the box's
+    two horizontal face normals, the one closest to the robot's left (from root_quat) is the box's 'left' direction.
+    For each wrist: on the left / right of the box centre along it, how far out of that side face (cm; negative =
+    inside the face plane), and its offset from the box centre along the robot's forward direction and in height."""
+    b = F.box(step)
+    if b is None:
+        return None
+    yaw = yaw_of(step['root_quat'])
+    fwd, left = np.array([np.cos(yaw), np.sin(yaw)]), np.array([-np.sin(yaw), np.cos(yaw)])
+    by = np.radians(b['yaw_deg'])
+    axes = [np.array([np.cos(by), np.sin(by)]), np.array([-np.sin(by), np.cos(by)])]
+    a = max(axes, key=lambda v: abs(float(v@left)))
+    a = a if a@left > 0 else -a
+    c = np.asarray(b['position'])
+    out = {}
+    for i, k in enumerate(('left', 'right')):
+        w = np.asarray(step['wrist_pos'][i])
+        d = float((w[:2]-c[:2])@a)
+        out[k] = {'side': 'left' if d > 0 else 'right', 'out_of_face_m': abs(d)-BOX_HALF_M,
+                  'forward_m': float((w[:2]-c[:2])@fwd), 'up_m': float(w[2]-c[2])}
+    out['each_on_its_side'] = out['left']['side'] == 'left' and out['right']['side'] == 'right'
+    return out
+
+
+def refusal_reason(c):
+    error = (c.get('end') or {}).get('error') or ''
+    m = REASON.search(error)
+    return m[1] if m else error[:60]
+
+
+def reference_after(episode, t):
+    """Q: the reference's commands from the hand-over on that the planner refused, and their reasons; and whether
+    the ladder logged that the reference stopped."""
+    src = F.sources(episode)
+    refused = [c for c in episode['commands'] if src[c['index']] == 'reference' and c['time'] >= t-1e-9 and F.refused(c)]
+    stopped = any(e.get('event', '').startswith('reference stopped') for e in episode.get('ladder') or [])
+    return {'refused': len(refused), 'reasons': [f"{c['type']}:{refusal_reason(c)}" for c in refused],
+            'refused_hand_pose': sum(c['type'] == 'hand_pose' for c in refused), 'stopped': stopped}
+
+
+def model_moves_before_close(episode, t):
+    """P: the model's executed hand_pose commands between the hand-over and its first closing hand command, and how
+    far the wrists moved in that time (the larger of the two, m). Without a close: up to the end of the log."""
+    src = F.sources(episode)
+    model = [c for c in episode['commands'] if src[c['index']] == 'model' and c['time'] >= t-1e-9]
+    close = next((c for c in model if F.is_hand(c, 'close')), None)
+    t1 = close['time'] if close else episode['steps'][-1]['time']
+    moves = [c for c in model if c['type'] == 'hand_pose' and c['time'] < t1-1e-9 and not F.refused(c)]
+    a, b = F.step_at(episode['steps'], t), F.step_at(episode['steps'], t1)
+    moved = max(float(np.linalg.norm(np.subtract(a['wrist_pos'][i], b['wrist_pos'][i]))) for i in (0, 1))
+    return {'hand_poses': len(moves), 'wrists_moved_m': moved, 'closed': close is not None}
+
+
 def handover(run, name):
     episode = load(run)
     t = handover_time(episode, name)
@@ -79,7 +144,12 @@ def handover(run, name):
     b, b0 = F.box(s), F.box(s0)
     left, right = F.forces(s)
     out.update({'gap_m': F.gap(s), 'left_n': left, 'right_n': right,
-                'box_moved_m': float(np.linalg.norm(np.subtract(b['position'], b0['position']))) if b and b0 else None})
+                'box_moved_m': float(np.linalg.norm(np.subtract(b['position'], b0['position']))) if b and b0 else None,
+                'wrists_vs_box': wrists_vs_box(s)})
+    if name == 'Q':
+        out['reference_after'] = reference_after(episode, t)
+    if name == 'P':
+        out['before_close'] = model_moves_before_close(episode, t)
     return out
 
 
@@ -190,6 +260,55 @@ def handover_table(cells):
     return out+['']
 
 
+def wrist_table(cells):
+    """Where the wrists are against the box at the hand-over (README, added before running)."""
+    out = ['| 格 | 两只手各在箱子自己那一侧 | 左手腕出侧面 cm，中位（范围） | 右手腕出侧面 cm，中位（范围） '
+           '| 左 / 右手腕在箱子中心前方 cm，中位 | 左 / 右手腕比箱子中心高 cm，中位 |', '|---|---|---|---|---|---|']
+    for name, rows in cells.items():
+        ws = [r['handover']['wrists_vs_box'] for r in rows.values() if (r['handover'] or {}).get('wrists_vs_box')]
+        if not ws:
+            continue
+        rng = lambda v: f"{100*np.median(v):.1f}（{100*min(v):.1f}–{100*max(v):.1f}）"
+        med = lambda key: ' / '.join(f"{100*np.median([w[k][key] for w in ws]):.1f}" for k in ('left', 'right'))
+        out.append(f"| {name} | {sum(w['each_on_its_side'] for w in ws)}/{len(ws)} "
+                   f"| {rng([w['left']['out_of_face_m'] for w in ws])} | {rng([w['right']['out_of_face_m'] for w in ws])} "
+                   f"| {med('forward_m')} | {med('up_m')} |")
+    return out+['']
+
+
+def q_after_table(cells):
+    """Q: the reference's refused commands after the hand-over, apart from 'closed but not held' (README)."""
+    rows = cells.get('Q')
+    if not rows:
+        return []
+    closed = {k: r for k, r in rows.items() if not r['handover'].get('never_closed') and r['handover'].get('reference_after')}
+    refused = {k: r for k, r in closed.items() if r['handover']['reference_after']['refused_hand_pose']}
+    clean = {k: r for k, r in closed.items() if k not in refused}
+    not_held = [k for k, r in clean.items() if r['cumulative']['closed'] is True and r['cumulative']['held_2s'] is not True]
+    reasons = Counter(x for r in closed.values() for x in r['handover']['reference_after']['reasons'])
+    stopped = [k for k, r in closed.items() if r['handover']['reference_after']['stopped']]
+    out = [f"- 模型合过手（交接了）的回合：{len(closed)}/{len(rows)}；没合手：{len(rows)-len(closed)}。",
+           f"- 交接以后参考的伸手被规划器拒收过的回合：{len(refused)}（{'、'.join(sorted(refused)) or '无'}）；参考因此停下的回合：{len(stopped)}。",
+           f"- 拒收理由（指令类型:理由，次数）：{'；'.join(f'{k} ×{v}' for k, v in reasons.most_common()) or '无'}。",
+           f"- 没有拒收、两手合上了、却没拿住 2 s 的回合（“夹上了但没拿住”）：{len(not_held)}（{'、'.join(not_held) or '无'}）。", '']
+    return out
+
+
+def p_before_table(cells):
+    """P: did the model move the hands the reference had placed before its first close (README)."""
+    rows = cells.get('P')
+    if not rows:
+        return []
+    bs = {k: r['handover']['before_close'] for k, r in rows.items() if (r['handover'] or {}).get('before_close')}
+    moved = {k: b for k, b in bs.items() if b['hand_poses']}
+    w = [b['wrists_moved_m'] for b in bs.values()]
+    names = '、'.join(f"{k} {b['hand_poses']} 条" for k, b in sorted(moved.items())) or '无'
+    never = sum(not b['closed'] for b in bs.values())
+    return [f"- 交接以后、第一条合手之前模型发过伸手（执行了的）的回合：{len(moved)}/{len(bs)}（{names}）；从没合手的：{never}。",
+            f"- 这段时间两只手腕里挪得多的那只挪了多少 cm：中位 {100*np.median(w):.1f}（{100*min(w):.1f}–{100*max(w):.1f}）；"
+            f"超过 5 cm 的回合 {sum(x > .05 for x in w)}。" if w else '- 没有交接的回合。', '']
+
+
 def episode_table(cells):
     names = [n for n in ('第1级', 'P', 'Q', '第2级') if n in cells or n in COMMITTED]
     head = ' | '.join(f'{n} 截断 / 空跑' for n in names)
@@ -234,6 +353,9 @@ def main():
     text += ['### 读法（按开跑前写定的规则机械生成）', '', f"- 截在宣布完成处（主）：{verdict(result, 'cut')}",
              f"- 带 6 s 空跑（并列）：{verdict(result, 'tail')}", '']
     text += ['### 交接那一刻', ''] + handover_table(cells)
+    text += ['### 交接那一刻：两手腕相对箱子', ''] + wrist_table(cells)
+    text += ['### Q：参考接手以后被拒收的指令', ''] + q_after_table(cells)
+    text += ['### P：模型合手之前有没有挪开参考摆好的手', ''] + p_before_table(cells)
     text += ['### 漏斗（累积通过数）', ''] + F.funnel_table(cells)
     text += ['### 结束方式和观察时间', ''] + F.ending_table(cells)
     for name in a.drops:

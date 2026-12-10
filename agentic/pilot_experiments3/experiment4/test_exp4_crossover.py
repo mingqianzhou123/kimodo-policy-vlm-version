@@ -239,3 +239,21 @@ def test_q_blocks_walking_but_not_the_reach():
 def test_unknown_cell():
     with pytest.raises(ValueError):
         CrossoverCommander('R', None, L.reference(), .05)
+
+
+# ---- analysis: where the wrists are against the box -----------------------------------------------------
+def test_wrists_vs_box_in_the_robots_frame():
+    from exp4_crossover_analysis import wrists_vs_box
+    yaw = np.radians(90.)                        # robot faces +y, its left is -x
+    quat = [np.cos(yaw/2), 0., 0., np.sin(yaw/2)]
+    step = {'root_quat': quat, 'objects': [{'name': 'box', 'position': [0., 1., .85], 'yaw_deg': 30.}],
+            'wrist_pos': [[-.15, .95, .9], [.20, 1., .85]]}
+    w = wrists_vs_box(step)
+    # the box face normal nearest the robot's left (-x) is the box's -x axis turned 30 degrees
+    a = -np.array([np.cos(np.radians(30.)), np.sin(np.radians(30.))])
+    assert w['left']['side'] == 'left' and w['right']['side'] == 'right' and w['each_on_its_side']
+    assert w['left']['out_of_face_m'] == pytest.approx(abs(np.array([-.15, -.05])@a)-.105)
+    assert w['right']['out_of_face_m'] == pytest.approx(abs(np.array([.20, 0.])@a)-.105)
+    assert w['left']['forward_m'] == pytest.approx(-.05) and w['left']['up_m'] == pytest.approx(.05)
+    step['wrist_pos'] = [[.15, 1., .9], [.2, 1., .85]]          # both on the right
+    assert not wrists_vs_box(step)['each_on_its_side']
