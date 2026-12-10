@@ -128,6 +128,28 @@ class Hooks:
         return {'center': centre.tolist(), 'yaw_deg': float(np.degrees(np.arctan2(axes[0, 1], axes[0, 0]))),
                 'size': size.tolist()}
 
+    def turned_box(self, path):
+        """A prim's own box in the world (experiment 6, the DoubleDesk basket): its untransformed bound placed by its
+        local-to-world transform with the scale divided out. Centre, yaw of its x axis (degrees), edge lengths, and the
+        axis-aligned box these give (``axis_aligned``, to check against the stage's). Arena turns the basket by up to
+        +-45 degrees per layout; its prim carries a 0.01 scale."""
+        import omni.usd
+        from pxr import Usd, UsdGeom
+        prim = omni.usd.get_context().get_stage().GetPrimAtPath(path)
+        if not prim or not prim.IsValid():
+            return None
+        cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy])
+        span = cache.ComputeUntransformedBound(prim).ComputeAlignedRange()
+        if span.IsEmpty():
+            return None
+        matrix = np.array(UsdGeom.XformCache(Usd.TimeCode.Default()).GetLocalToWorldTransform(prim), dtype=float)
+        axes, low, high = matrix[:3, :3], np.array(span.GetMin(), dtype=float), np.array(span.GetMax(), dtype=float)
+        scale = np.linalg.norm(axes, axis=1)
+        centre = ((low+high)/2)@axes+matrix[3, :3]
+        corners = np.array([[x, y, z] for x in (low[0], high[0]) for y in (low[1], high[1]) for z in (low[2], high[2])])@axes+matrix[3, :3]
+        return {'center': centre.tolist(), 'yaw_deg': float(np.degrees(np.arctan2(axes[0, 1], axes[0, 0]))),
+                'size': ((high-low)*scale).tolist(), 'axis_aligned': [corners.min(0).tolist(), corners.max(0).tolist()]}
+
     def board_levels(self, path, gap_m=.05):
         """World heights (bottom, top) of the slabs of a mesh made of horizontal boards (the shelf's boards are one
         mesh), from its vertices: consecutive vertex heights more than ``gap_m`` apart separate two slabs."""
@@ -314,7 +336,12 @@ class Hooks:
             objects.append(region('basket_goal' if i == 0 else f'basket_goal_{i}', origin+[x0, y0, z0], origin+[x1, y1, z1],
                                   note='Arena counts the task done while the hammer centre of mass is inside this box'))
         basket = self.stage_bounds('/World/envs/env_0/Basket')
-        oriented = self.oriented_bounds('/World/envs/env_0/Basket')
+        # oriented_bounds read the basket as not turned (0 degrees, the axis-aligned size) on the first runs
+        # (2026-12-11), while its axis-aligned box grew with Arena's turn; turned_box reads the turn from the transform.
+        oriented, extra['basket_oriented_bounds'] = self.turned_box('/World/envs/env_0/Basket'), self.oriented_bounds('/World/envs/env_0/Basket')
+        if oriented is not None and basket is not None:
+            extra['basket_turned_check'] = {'axis_aligned_from_turned_box': oriented.pop('axis_aligned'),
+                                            'stage_axis_aligned': [list(basket[0]), list(basket[1])]}
         if basket is not None:
             objects.append(region('basket', *basket, oriented=oriented,
                                   note='oriented: the basket as turned in the world (centre, yaw of its x axis, edge lengths)'))
