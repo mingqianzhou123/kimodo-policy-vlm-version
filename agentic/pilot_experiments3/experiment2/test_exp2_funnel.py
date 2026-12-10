@@ -202,3 +202,35 @@ def test_cell_without_a_reference():
     assert r['carry_start'] == pytest.approx(4.) and r['cumulative']['held_at_carry']
     assert [f.label(e, c, r['t_lift']) for c in e['commands']] == [
         '程序：伸手（平移）', '程序：合手', '程序：伸手（抬起）', '程序：走路（拿着以后）', '程序：躯干前倾']
+
+
+def test_hold_end_hands_open_vs_box_low():
+    """Program B extras: holding ends by the hands opening, or by the box sinking under 5 cm with hands closed."""
+    base = [(0., 2., {}), (2., 3., dict(closed=CLOSED, gap=.33)), (3., 6., dict(closed=CLOSED, z=REST+.15, gap=.33))]
+    cmds = [command(0, 'hand_pose', 0., 2., 'model'), command(1, 'hand', 2., 2.6, 'model', left='close', right='close'),
+            command(2, 'hand_pose', 2.7, 3.2, 'model', z=REST+.15, z0=REST), command(3, 'walk', 5., 9., 'model')]
+    opened_ = episode(base+[(6., 9., dict(z=REST))], cmds)
+    h = f.hold_end(opened_, T, 3.)
+    assert h['at'] == pytest.approx(6.) and h['how'] == 'hands_open' and h['after_lift_s'] == pytest.approx(3.)
+    assert h['command'].startswith('模型：走路（拿着以后）') and h['dz_after_1s_m'] == pytest.approx(0.)
+    low = episode(base+[(6., 6.2, dict(closed=CLOSED, z=REST+.03)), (6.2, 6.4, dict(closed=CLOSED, z=REST+.15)),
+                        (6.4, 9., dict(closed=CLOSED, z=REST+.01))], cmds)
+    h = f.hold_end(low, T, 3.)
+    assert h['at'] == pytest.approx(6.4) and h['how'] == 'box_low'     # the 0.2 s dip is not 0.5 s
+    held = episode(base+[(6., 6.3, dict(z=REST))], cmds)                # under 0.5 s before the log ends
+    assert f.hold_end(held, T, 3.) == {'held_to_end': True}
+    assert f.hold_end(held, T, None) is None
+
+
+def test_walk_split():
+    tl = [(0., 2., {}), (2., 3., dict(closed=CLOSED, gap=.33)), (3., 6., dict(closed=CLOSED, z=REST+.15, gap=.33)),
+          (6., 10., dict(z=REST))]
+    cmds = [command(0, 'walk', 0., 1., 'model'), command(1, 'hand', 2., 2.6, 'model', left='close', right='close'),
+            command(2, 'hand_pose', 2.7, 3.2, 'model', z=REST+.15, z0=REST), command(3, 'walk', 3.5, 4., 'model'),
+            command(4, 'turn', 4.2, 5., 'model'), command(5, 'walk', 7., 8., 'model'), command(6, 'walk', 8.5, 8.6, 'model')]
+    e = episode(tl, cmds)
+    e['commands'][6]['end'] = {'time': 8.6, 'status': 'planner_refused'}
+    w = f.walk_split(e, T, 3.)
+    assert w == {'commands': 7, 'walk': 4, 'turn': 1, 'refused': 1, 'before': 1, 'holding': 2, 'after': 1,
+                 'holding_walk': 1, 'holding_turn': 1}
+    assert f.walk_split(e, T, None)['before'] == 4

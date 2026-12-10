@@ -356,6 +356,59 @@ def drop_timing(episode, t, verdict):
     return out
 
 
+HOLD_END_S = .5     # README, program B extras: "holding" must stay false this long
+
+
+def hold_end(episode, t, t_lift):
+    """README (program B extras): the first moment after the lift from which "holding" stays false for 0.5 s; how
+    it ended (hands open first, or hands closed with the box under 5 cm) and the box 1 s later."""
+    if t_lift is None:
+        return None
+    steps = episode['steps']
+    rest, lifted_m = rest_z(episode), value(t, 'lifted_height_m')
+    start = None
+    for s in steps:
+        if s['time'] < t_lift-1e-9:
+            continue
+        if holding(s, rest, lifted_m):
+            start = None
+            continue
+        start = s if start is None else start
+        if s['time']-start['time'] >= HOLD_END_S-1e-9:
+            break
+    else:
+        return {'held_to_end': True}
+    c, between = active(episode, start['time'])
+    after = step_at(steps, start['time']+1.)
+    return {'held_to_end': False, 'at': start['time'], 'after_lift_s': start['time']-t_lift,
+            'how': 'box_low' if closed(start) else 'hands_open',
+            'command': None if c is None else label(episode, c, t_lift)+f"（#{c['index']}）"+('，指令间隙' if between else ''),
+            'dz_after_1s_m': box(after)['position'][2]-rest}
+
+
+def walk_split(episode, t, t_lift):
+    """README (program B extras): every walk / turn by the box state at its start; refused ones apart."""
+    steps = episode['steps']
+    rest, lifted_m = rest_z(episode), value(t, 'lifted_height_m')
+    out = {'commands': len(episode['commands']), 'walk': 0, 'turn': 0, 'refused': 0,
+           'before': 0, 'holding': 0, 'after': 0, 'holding_walk': 0, 'holding_turn': 0}
+    for c in episode['commands']:
+        if c['type'] not in ('walk', 'turn'):
+            continue
+        out[c['type']] += 1
+        if refused(c):
+            out['refused'] += 1
+            continue
+        if t_lift is None or c['time'] < t_lift-1e-9:
+            out['before'] += 1
+        elif holding(step_at(steps, c['time']), rest, lifted_m):
+            out['holding'] += 1
+            out['holding_'+c['type']] += 1
+        else:
+            out['after'] += 1
+    return out
+
+
 # ---- one run, one cell --------------------------------------------------------------------------
 def episode_row(run, t, tools):
     """Everything for one run folder: the funnel, observation time, ending, the frozen readings and drop timing."""
@@ -387,6 +440,8 @@ def episode_row(run, t, tools):
     if str(cut['link']) == '5' and not cut['success']:
         row['drop'] = drop_timing(cut_at(episode, done) if done is not None else episode, t, cut)
     row['grip_figures'] = drop_timing(episode, t, {}) if not row.get('drop') else None
+    row['hold_end'] = hold_end(cut_at(episode, done) if done is not None else episode, t, f['t_lift'])
+    row['walks'] = walk_split(episode, t, f['t_lift'])
     return row
 
 
@@ -488,11 +543,47 @@ def drop_table(cells, name, compare=None):
     return out+['']
 
 
+HOW = {'hands_open': '手先张开', 'box_low': '手合着、箱子低于 5 cm'}
+
+
+def hold_end_table(cells, name):
+    """README (program B extras): one row per lifted episode."""
+    out = ['| 回合 | 抬起时刻 s | 冻结判定（截断） | “拿着”结束：离抬起 | 那一刻的指令 | 怎么不成立 | 1 s 后箱子比开局高 m |',
+           '|---|---|---|---|---|---|---|']
+    for k, r in cells[name].items():
+        h = r.get('hold_end')
+        if h is None:
+            continue
+        link = r['frozen']['cut']['link']
+        if h['held_to_end']:
+            out.append(f"| {k} | {fmt(r['t_lift'])} | {link} | 到结束还拿着 | — | — | — |")
+        else:
+            out.append(f"| {k} | {fmt(r['t_lift'])} | {link} | +{h['after_lift_s']:.2f} s | {h['command']} "
+                       f"| {HOW[h['how']]} | {h['dz_after_1s_m']:+.3f} |")
+    return out+['']
+
+
+def walk_table(cells):
+    """README (program B extras): walk / turn commands by the box state, per cell."""
+    out = ['| 格 | 全部指令 | 走 | 转 | 被拒的走、转 | 拿起之前 | 拿着 | 拿起过但不在手里 | 拿着的走、转：每回合条数（有的回合） |',
+           '|---|---|---|---|---|---|---|---|---|']
+    for name, rows in cells.items():
+        w = [r['walks'] for r in rows.values()]
+        tot = {k: sum(x[k] for x in w) for k in w[0]}
+        per = sorted((x['holding'] for x in w if x['holding']), reverse=True)
+        n = tot['commands']
+        pct = lambda v: f"{v}（{100*v/n:.0f}%）" if n else str(v)
+        out.append(f"| {name} | {n} | {tot['walk']} | {tot['turn']} | {tot['refused']} | {pct(tot['before'])} "
+                   f"| {pct(tot['holding'])} | {pct(tot['after'])} | {'、'.join(map(str, per)) or '—'} |")
+    return out+['']
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'FOLDER'), required=True)
     p.add_argument('--drops', action='append', default=[])
     p.add_argument('--compare')
+    p.add_argument('--extras', action='append', default=[], help='README program B extras for this cell')
     p.add_argument('--out', type=Path)
     a = p.parse_args()
     t, tools = thresholds(), {}
@@ -501,6 +592,10 @@ def main():
     text += ['### 结束方式和观察时间', ''] + ending_table(cells)
     for name in a.drops:
         text += [f'### 掉落时机：{name}', ''] + drop_table(cells, name, a.compare)
+    for name in a.extras:
+        text += [f'### “拿着”结束的时刻：{name}', ''] + hold_end_table(cells, name)
+    if a.extras:
+        text += ['### 走、转指令按箱子在哪分', ''] + walk_table(cells)
     text += ['### 每回合停在哪一关', ''] + episode_table(cells)
     print('\n'.join(text))
     if a.out:
