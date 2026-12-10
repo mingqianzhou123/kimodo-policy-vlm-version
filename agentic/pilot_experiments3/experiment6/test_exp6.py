@@ -5,7 +5,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from exp6_check import readings, summarize, wilson
+from exp6_check import bar_readings, readings, summarize, wilson
 from exp6_eval_episodes import FORMAL_REPEATS, official_episodes
 from exp6_scripted import DeskScript, LookScript, facing_yaw, near_edge
 from kimodo_vla.agent.commander import ScriptedCommander, load_config
@@ -69,6 +69,11 @@ def test_harness_extends_experiment_3_without_changing_it():
         commander = ScriptedCommander.from_file(Path(spec['_dir'])/spec['file'], spec['name'],
                                                 {**spec.get('options', {}), 'task': 'dd_basket'}, config['limits'])
         assert commander.script is not None
+    for name, height in (('scripted_dd_s12', .12), ('scripted_dd_s16', .16)):
+        spec = config['commanders'][name]
+        assert spec['planner'] == {'name': 'hitch', 'walk_swing_height_m': height}
+        assert {k: v for k, v in spec.items() if k not in ('planner', '_about')} == \
+            {k: v for k, v in config['commanders']['scripted_dd'].items() if k not in ('planner', '_about')}
     codex = config['commanders']['codex_dd']
     exp5 = load_config(HERE.parents[1]/'pilot_experiments2'/'experiment5'/'exp5_harness.json')['commanders']['codex_gpt']
     same = ('kind', 'limits', 'planner', 'backend', 'max_tokens', 'api')
@@ -230,6 +235,20 @@ def test_readings_dropped_on_the_way(tmp_path):
     commands = [{'kind': 'start', 'index': 0, 'type': 'hand', 'time': 4., 'command': {'type': 'hand', 'right': 'close'}}]
     r = readings(write_run(tmp_path, steps, commands, success=False))
     assert r['stage'] == 'lifted' and r['kept'] is None and r['opened_s'] is None
+
+
+def test_bar_readings():
+    t = json.loads((HERE/'exp6_thresholds.json').read_text())
+    steps = [{'time': i*.1, 'root_pos': [-3., y, .78], 'tilt_deg': 30. if abs(y+1.52) < .1 else 3., 'fallen': False}
+             for i, y in enumerate(np.linspace(-2.6, -.8, 19))]
+    steps[8]['bar_contact'] = {'left_ankle_roll_link': 40.}
+    r = bar_readings(steps, {}, t)
+    assert r['cross_max_tilt_deg'] == 30. and r['tripped'] is True and r['contact_bodies'] == ['left_ankle_roll_link']
+    assert r['fell_at_bar'] is None
+    steps[-1]['fallen'] = True   # fell at the basket table, outside the bar's zone
+    assert bar_readings(steps, {}, t)['fell_at_bar'] is False
+    old = [{k: v for k, v in s.items() if k != 'bar_contact'} for s in steps]   # runs before the sensor
+    assert bar_readings(old, {}, t)['contact_max_n'] is None
 
 
 def test_wilson():

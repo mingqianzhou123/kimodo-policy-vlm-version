@@ -31,6 +31,20 @@
    "_about": "Staged development runs: as scripted_dd, ends after lifting the hammer and holding it 2 s.",
    "options": {"stop_after": "lift"}
   },
+  "scripted_dd_s12": {
+   "kind": "scripted", "file": "exp6_scripted.py", "name": "DeskScript",
+   "planner": {"name": "hitch", "walk_swing_height_m": 0.12},
+   "close_amount": {"right": 0.6},
+   "_about": "Higher-step trial (coordinator 2026-12-11), development seeds only: as scripted_dd, HITCH's walk swing apex 12 cm instead of its 4.5 cm (the floor bar between the tables is 8.2 cm high).",
+   "options": {}
+  },
+  "scripted_dd_s16": {
+   "kind": "scripted", "file": "exp6_scripted.py", "name": "DeskScript",
+   "planner": {"name": "hitch", "walk_swing_height_m": 0.16},
+   "close_amount": {"right": 0.6},
+   "_about": "As scripted_dd_s12 with a 16 cm swing apex.",
+   "options": {}
+  },
   "codex_dd": {
    "kind": "vlm",
    "limits": {

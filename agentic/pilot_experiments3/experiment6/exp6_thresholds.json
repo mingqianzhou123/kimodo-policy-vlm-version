@@ -3,5 +3,8 @@
  "kept_hold_s": {"value": 5.0, "meaning": "This long after the first right-hand opening that follows a closing, the hammer must still count as in the basket (Arena's own check) with both hands off it."},
  "kept_window_steps": {"value": 10, "meaning": "Arena's check (logged every 5 control steps) must hold on every logged sample within this many logged steps of that moment."},
  "hands_off_n": {"value": 1.0, "meaning": "At that moment each hand presses the hammer with less than this (the hammer contact sensor's per-hand force)."},
- "lifted_m": {"value": 0.10, "meaning": "Stage reading only (where a failure lies, not success): the hammer counts as lifted when its centre of mass is this much above where it lay at the first logged step, the right hand closed (the first batch's hammer criterion, experiment 1b)."}
+ "lifted_m": {"value": 0.10, "meaning": "Stage reading only (where a failure lies, not success): the hammer counts as lifted when its centre of mass is this much above where it lay at the first logged step, the right hand closed (the first batch's hammer criterion, experiment 1b)."},
+ "bar_zone_m": {"value": 0.5, "meaning": "Reading only, added 2026-12-11 before any run with the bar readings: the bar crossing is every logged step with the pelvis within this many metres (in y) of the floor bar's footprint."},
+ "bar_contact_n": {"value": 5.0, "meaning": "Reading only, added 2026-12-11: a run counts as tripping on the bar when any robot body presses the bar with more than this (the bar contact sensor)."},
+ "bar_tilt_pass_deg": {"value": 20.0, "meaning": "The higher-step trial's pass line (coordinator 2026-12-11), written before the trial: a run crosses the bar steadily when its crossing tilt is at most this; a trial value passes with at least 8 of 10 dev seeds so and no fewer full successes than without it."}
 }

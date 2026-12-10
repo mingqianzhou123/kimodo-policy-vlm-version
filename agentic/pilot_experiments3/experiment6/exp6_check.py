@@ -20,6 +20,11 @@ Per run (one JSON line):
                ``lifted_m`` above where it lay, hand closed) / over_basket (held with its centre over the goal box's
                footprint) / released / kept
   fallen, refused commands, end reason
+  bar          the floor bar between the tables (scene extras corridor_parts, path .../Lab/Cube; else the box read on
+               2026-12-11): over the steps with the pelvis within ``bar_zone_m`` of the bar's footprint in y, the
+               largest body tilt (``cross_max_tilt_deg``), the largest contact force any robot body has with the bar
+               (``contact_max_n``, the bar contact sensor; None in runs without it) and which bodies, ``tripped`` =
+               that force above ``bar_contact_n``, and ``fell_at_bar`` = the episode's first fall happened in that zone
 With --summary: counts and 95% Wilson intervals over all runs given.
 """
 import glob
@@ -65,6 +70,31 @@ def done_time(loop, summary):
 
 
 SIDES = ('left', 'right')
+BAR_BOX = ([-5.634, -1.57, -.018], [.566, -1.47, .082])
+
+
+def bar_box(scene):
+    part = next((p for p in scene.get('corridor_parts', []) if p['path'].endswith('/Lab/Cube')), None)
+    return (part['min'], part['max']) if part else BAR_BOX
+
+
+def bar_readings(steps, scene, t):
+    low, high = bar_box(scene)
+    zone = value(t, 'bar_zone_m')
+    inside = lambda r: 'root_pos' in r and bool(low[1]-zone <= r['root_pos'][1] <= high[1]+zone)
+    near = [r for r in steps if inside(r)]
+    logged = any('bar_contact' in r for r in steps)
+    force = {}
+    for r in near:
+        for body, f in (r.get('bar_contact') or {}).items():
+            force[body] = max(force.get(body, 0.), f)
+    fall = next((r for r in steps if r.get('fallen')), None)
+    top = max(force.values(), default=0.)
+    return {'cross_max_tilt_deg': None if not near else round(max(r['tilt_deg'] for r in near), 1),
+            'contact_max_n': round(top, 1) if logged else None,
+            'contact_bodies': sorted(force, key=lambda b: -force[b]) if logged else None,
+            'tripped': (top > value(t, 'bar_contact_n')) if logged else None,
+            'fell_at_bar': None if fall is None else bool(inside(fall))}
 
 
 def readings(run, t=None, cut=False):
@@ -139,6 +169,7 @@ def readings(run, t=None, cut=False):
     if out['kept']:
         stage = 'kept'
     out['stage'] = stage
+    out['bar'] = bar_readings(steps, scene, t)
     return out
 
 
@@ -146,8 +177,12 @@ def summarize(rows):
     n = len(rows)
     count = lambda f: sum(1 for r in rows if f(r))
     arena, kept = count(lambda r: r['arena'].get('success')), count(lambda r: r['kept'])
+    tilt = lambda r: (r.get('bar') or {}).get('cross_max_tilt_deg')
     return {'runs': n, 'arena_success': [arena, wilson(arena, n)], 'kept': [kept, wilson(kept, n)],
-            'furthest_stage': {s: count(lambda r, s=s: r['stage'] == s) for s in STAGES}}
+            'furthest_stage': {s: count(lambda r, s=s: r['stage'] == s) for s in STAGES},
+            'bar': {'crossing_tilt_at_most_20': count(lambda r: tilt(r) is not None and tilt(r) <= 20.),
+                    'tripped': count(lambda r: (r.get('bar') or {}).get('tripped')),
+                    'fell_at_bar': count(lambda r: (r.get('bar') or {}).get('fell_at_bar'))}}
 
 
 def main():

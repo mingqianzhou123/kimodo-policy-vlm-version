@@ -603,6 +603,10 @@ class Hooks:
             from arena.hammer_scene import read_contact as read_hammer
             hammer = read_hammer(env)
             row['hammer_contact'] = {k: hammer[k] for k in ('left_n', 'right_n', 'robot_other_n', 'external_n')}
+            from arena.hammer_scene import read_bar
+            bar = read_bar(env)
+            if bar is not None:
+                row['bar_contact'] = bar
         if self.count % SUCCESS_EVERY == 0:
             self.last_success = (self.dd_success() if self.task == 'dd_basket'
                                  else bool(self.rewards.compute_success_mask(env)[0].item()))

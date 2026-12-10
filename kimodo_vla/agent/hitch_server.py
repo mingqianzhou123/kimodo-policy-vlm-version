@@ -14,6 +14,9 @@ reference pose the plan starts from; ``frame`` is the plan frame O in W, exactly
 wrist-link poses in W; they are turned here into HITCH's palm waypoints (its hand's palm offset, the same rotation
 convention: x along the fingers, left palm = -y, right palm = +y) and added to ``request.hands``.
 
+``swing_height_m`` (optional, absent = HITCH unchanged): the walk skill's swing apex for this request's walk, a
+parameter HITCH keeps from agents (``wbc.agent.render._HIDDEN_PARAMS``) and sets itself; see ``with_swing_height``.
+
 Reply: ``{"ok": true, "world": [T][36], "passed": bool, "failures": [...], "end_torso": [lean, turn],
 "hands": <intents>, "duration_s": float}`` or ``{"ok": false, "error": "...", "code": "..."}``.
 """
@@ -23,7 +26,21 @@ import sys
 import numpy as np
 
 
+def with_swing_height(step, height):
+    """HITCH's ``planner.request._step`` with the walk skill's ``swing_height_m`` set to ``height`` (``step``
+    itself when ``height`` is None). HITCH's request has no such field; its walk skill's parameters do."""
+    if height is None:
+        return step
+
+    def walk_higher(skill, parameters, state, offset):
+        if skill == 'walk':
+            parameters = {**parameters, 'swing_height_m': float(height)}
+        return step(skill, parameters, state, offset)
+    return walk_higher
+
+
 def main():
+    import wbc.planner.request as planner_request
     from wbc.core.errors import WbcError
     from wbc.core.frames import SE2
     from wbc.core.request import parse_request
@@ -32,6 +49,7 @@ def main():
     from wbc.robot.hands import current_hand
 
     hand = current_hand()
+    step = planner_request._step
     print(json.dumps({'ok': True, 'ready': True, 'hand': hand.name}), flush=True)
     for line in sys.stdin:
         if not line.strip():
@@ -56,12 +74,15 @@ def main():
             pose = to_plan.apply_poses(np.asarray(message['start_pose'], float))
             start = StartState(pose, posture_for_height(float(pose[2])), tuple(message.get('torso') or (0, 0)),
                                message.get('hands'))
+            planner_request._step = with_swing_height(step, message.get('swing_height_m'))
             planned = plan(parse_request(request), start=start, frame=frame, horizon=8, slower=bool(message.get('slower')))
             motion = planned.motion
             reply = {'ok': True, 'world': np.asarray(planned.world).tolist(), 'passed': bool(planned.report.passed),
                      'failures': planned.report.findings(blocking=True),
                      'end_torso': list(motion.end_torso or start.torso), 'hands': planned.hands,
                      'duration_s': float(motion.duration), 'request': request}
+            if message.get('swing_height_m') is not None:
+                reply['swing_height_m'] = float(message['swing_height_m'])
         except WbcError as error:
             reply = {'ok': False, 'error': str(error), 'code': getattr(getattr(error, 'code', None), 'value', None),
                      'details': getattr(error, 'details', None)}
