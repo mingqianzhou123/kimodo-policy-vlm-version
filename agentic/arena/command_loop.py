@@ -363,8 +363,14 @@ class Hooks:
         if basket is not None:
             objects.append(region('basket', *basket, oriented=oriented,
                                   note='oriented: the basket as turned in the world (centre, yaw of its x axis, edge lengths)'))
-        tables = []
-        for part in self.parts('/World/envs/env_0/Room'):
+        tables, room = [], self.parts('/World/envs/env_0/Room')
+        # development 2026-12-11: carrying, the robot sagged and lunged near pelvis y -1.6 between the tables in three
+        # runs; record every room part with collision below 0.5 m that reaches into the floor between the tables
+        extra['corridor_parts'] = [{k: part[k] for k in ('path', 'min', 'max', 'collision', 'approximation', 'collision_enabled')
+                                    if k in part} for part in room
+                                   if part['collision'] and part['min'][2] < .5 and part['min'][0] < -1.2 and part['max'][0] > -3.9
+                                   and part['min'][1] < -.35 and part['max'][1] > -2.95][:80]
+        for part in room:
             low, high = np.asarray(part['min']), np.asarray(part['max'])
             size = high-low
             if part['collision'] and .70 <= high[2] <= .80 and size[2] > .4 and min(size[:2]) >= .4 and max(size[:2]) < 4.:
