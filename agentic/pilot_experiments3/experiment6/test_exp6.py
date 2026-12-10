@@ -171,6 +171,22 @@ def test_hammer_raised_clear_of_the_basket_before_carrying():
     assert script.raise_for_carry(floor)['hands']['right']['position'][2] == pytest.approx(.9)
 
 
+def test_drop_point_is_inside_the_turned_basket_nearest_the_hammer():
+    script = DeskScript()
+    obs = observation(pelvis=(-2.8, -.79), heading=90., hammer=(-2.8, -.44, .96))
+    basket = next(o for o in obs['objects'] if o['name'] == 'basket')
+    basket['oriented'] = {'center': [-2.8, -.15, .83], 'yaw_deg': 30., 'size': [.6, .4, .15]}
+    point = script.drop_point(obs)
+    yaw = np.radians(30.)
+    local = np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])@(point-[-2.8, -.15])
+    assert np.all(np.abs(local) <= [.18+1e-9, .08+1e-9])           # 12 cm in from every wall
+    assert np.isclose(np.abs(local[1]), .08)                          # on the near (shrunk) edge, toward the hammer
+    assert np.linalg.norm(point-[-2.8, -.44]) < np.linalg.norm(np.array([-2.8, -.15])-[-2.8, -.44])
+    basket['oriented'] = {'center': [-2.8, -.15, .83], 'yaw_deg': 0., 'size': [.6, .4, .15]}
+    inside = {**obs, 'objects': [{**o, 'position': [-2.75, -.12, .96]} if o['name'] == 'hammer' else o for o in obs['objects']]}
+    assert np.allclose(script.drop_point(inside), [-2.75, -.12])      # already over the inner area: stays
+
+
 def test_look_script_closes_and_opens_the_right_hand():
     script, obs = LookScript(), observation()
     kinds = [script.next(obs) for _ in range(6)]

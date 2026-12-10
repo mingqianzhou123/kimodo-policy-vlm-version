@@ -55,7 +55,8 @@ class DeskScript:
     def __init__(self, task='dd_basket', stop_after=None, lateral_m=-.20, stance_extra_m=.05, stance_closer_m=0.,
                  min_clearance_m=None, via_up_m=.05, lift_m=None, back_off_m=.30, carry_turn_max_deg=45.,
                  carry_walk_max_m=.9, basket_clearance_m=.19, release_above_m=.06, hand_s=1.2, close_hold_s=.5,
-                 carry_clear_m=.05, carry_raise_max_m=.30, hold_after_release_s=6.):
+                 carry_clear_m=.05, carry_raise_max_m=.30, hold_after_release_s=6., carry_tolerance_m=.09,
+                 basket_margin_m=.12):
         """``stop_after`` (staged development runs): 'lift' ends after lifting and holding the hammer 2 s, 'carry' once
         it is over the basket; None runs the whole task.
 
@@ -69,7 +70,11 @@ class DeskScript:
         point is this far above the basket's top (development 2026-12-11: carried at the lift height, the hammer hit
         the basket's near wall, which juts past the table edge, and threw the robot, 93001). ``hold_after_release_s``:
         after opening and taking the hand off, the robot stands this long (repeated open commands, 0.6 s each) so the
-        state 5 s after release is in the log."""
+        state 5 s after release is in the log. ``carry_tolerance_m``: the walk to the basket table counts as arrived
+        within this distance (above the planner's own 8 cm, under which a walk is not carried out; 93009 asked for six
+        5 cm walks that never moved). ``basket_margin_m``: the hammer's centre of mass goes to the point inside the
+        basket (as turned, ``oriented``), this far in from its walls, nearest to where the hammer is, not to the
+        basket's centre (93009: the centre was out of the arm's reach from 0.19 m off the table edge)."""
         if task != 'dd_basket' or stop_after not in (None, 'lift', 'carry'):
             raise ValueError((task, stop_after))
         self.stop_after = stop_after
@@ -84,6 +89,7 @@ class DeskScript:
         self.hand_s, self.close_hold_s = float(hand_s), float(close_hold_s)
         self.carry_clear_m, self.carry_raise_max_m = float(carry_clear_m), float(carry_raise_max_m)
         self.hold_after_release_s = float(hold_after_release_s)
+        self.carry_tolerance_m, self.basket_margin_m = float(carry_tolerance_m), float(basket_margin_m)
         self.queue, self.stage, self.tries = [], 'start', 0
         self.carry_walk_m = self.carry_walk_max_m
 
@@ -200,7 +206,7 @@ class DeskScript:
                     stand = stand+(closest-float(stand@forward))*forward
                 if last_refused_walk(observation):
                     self.carry_walk_m = max(.3, self.carry_walk_m/2)
-                step = self.walk_to(observation, stand, .06, max_m=self.carry_walk_m)
+                step = self.walk_to(observation, stand, self.carry_tolerance_m, max_m=self.carry_walk_m)
             if step and self.tries < 12:
                 self.tries += 1
                 self.queue = [step]
@@ -230,11 +236,24 @@ class DeskScript:
         return {'type': 'hand_pose', 'duration_s': 1.5, 'hands': {'right': {
             'position': (np.asarray(wrist['position'], float)+[0, 0, min(need, self.carry_raise_max_m)]).tolist()}}}
 
-    def over_basket(self, observation):
-        """The held hammer's centre of mass to the basket's centre, ``release_above_m`` above its rim: the wrist moves
-        by the hammer's remaining offset, keeping its measured orientation."""
+    def drop_point(self, observation):
+        """Where the hammer's centre of mass goes on the floor plane: the point of the turned basket shrunk by
+        ``basket_margin_m`` nearest to the hammer (the basket's centre when the basket's turned box is missing)."""
         hammer, basket = obj(observation, 'hammer'), obj(observation, 'basket')
-        goal = np.r_[np.asarray(basket['center'][:2], float), float(basket['max'][2])+self.release_above_m]
+        box = basket.get('oriented')
+        if not box:
+            return np.asarray(basket['center'][:2], float)
+        c, yaw = np.asarray(box['center'][:2], float), np.radians(box['yaw_deg'])
+        axes = np.array([[np.cos(yaw), np.sin(yaw)], [-np.sin(yaw), np.cos(yaw)]])      # rows: the basket's x, y
+        half = np.maximum(0., np.asarray(box['size'][:2], float)/2-self.basket_margin_m)
+        local = np.clip(axes@(np.asarray(hammer['position'][:2], float)-c), -half, half)
+        return c+axes.T@local
+
+    def over_basket(self, observation):
+        """The held hammer's centre of mass to the drop point, ``release_above_m`` above the basket's rim: the wrist
+        moves by the hammer's remaining offset, keeping its measured orientation."""
+        hammer, basket = obj(observation, 'hammer'), obj(observation, 'basket')
+        goal = np.r_[self.drop_point(observation), float(basket['max'][2])+self.release_above_m]
         delta = goal-np.asarray(hammer['position'], float)
         wrist = observation['robot']['wrists']['right']
         return {'type': 'hand_pose', 'duration_s': 2.0, 'hands': {'right': {
