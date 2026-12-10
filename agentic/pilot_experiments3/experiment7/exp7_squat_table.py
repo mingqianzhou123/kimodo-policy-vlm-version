@@ -13,7 +13,7 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 GRASP = json.loads((HERE.parents[1]/'configs'/'grasp-loop.json').read_text())['policy']
 WRIST_ABOVE_CENTRE = GRASP['fist_centre_m']*np.sin(np.radians(GRASP['wrist_pitch_down_deg']))   # pre: wrist above box centre
-ARRIVAL_M, ARRIVAL_DEG, DRIFT_M, CONTACT_N = .05, 20., .05, 5.
+ARRIVAL_M, ARRIVAL_DEG, DRIFT_M, CONTACT_N, STEP_M = .05, 20., .05, 5., .03
 
 
 def lines(path):
@@ -134,14 +134,19 @@ def close(row, steps, t1):
                     touches[body] = max(touches.get(body, 0.), float(f))
         out['other_contacts_n'] = touches
         out['pelvis_z_min'] = float(min(s['root_pos'][2] for s in span))
+        feet = [s['feet_pos'] for s in span if s.get('feet_pos')]
+        if feet:   # run_oracle.py --log-feet: how far either foot moved on the ground within the cell
+            f = np.asarray(feet, float)[:, :, :2]
+            out['foot_moved_m'] = float(np.max(np.linalg.norm(f-f[0], axis=2)))
+            out['stepped'] = out['foot_moved_m'] > STEP_M
     out.pop('reaches_raw', None)
     return out
 
 
 def table(rows):
-    head = ('| 骨盆指令 m | 参考终态 / 实测 m | 前倾指令 ° | 实测躯干俯仰 ° | 手够到的最低箱子中心 m | 第一次不行 | 手腕实测最低 m '
-            '| 骨盆漂移 cm | 最大倾角 ° | 摔倒 | 其他部位接触 |')
-    out = [head, '|'+'---|'*11]
+    head = ('| 骨盆指令 m | 参考终态 / 实测 m | 实测 − 指令 cm | 前倾指令 ° | 实测躯干俯仰 ° | 手够到的最低箱子中心 m | 第一次不行 | 手腕实测最低 m '
+            '| 骨盆漂移 cm | 脚移动最大 cm（迈步） | 最大倾角 ° | 摔倒 | 其他部位接触 |')
+    out = [head, '|'+'---|'*13]
     for r in rows:
         h = r['height']
         fail = r['first_not_arrived']
@@ -151,9 +156,12 @@ def table(rows):
         pitch = [x['torso_pitch_deg'] for x in r['reaches'] if x.get('torso_pitch_deg') is not None]
         f = lambda v, d=3: '—' if v is None else f'{v:.{d}f}'
         out.append('| '+' | '.join([
-            f(h['commanded'], 2), f"{f(h.get('reference_end'))} / {f(h.get('measured_mean'))}", f(r['pitch_commanded'], 0),
+            f(h['commanded'], 2), f"{f(h.get('reference_end'))} / {f(h.get('measured_mean'))}",
+            f((h['measured_mean']-h['commanded'])*100, 1) if h.get('measured_mean') is not None else '—', f(r['pitch_commanded'], 0),
             f(np.mean(pitch), 1) if pitch else '—', f(r['lowest_box_z_arrived']), why, f(r['lowest_wrist_z']),
-            f(r.get('drift_m', 0)*100, 1), f(r.get('max_tilt_deg'), 1), '是' if r.get('fallen') else '否',
+            f(r.get('drift_m', 0)*100, 1),
+            '没记' if r.get('foot_moved_m') is None else f"{r['foot_moved_m']*100:.1f}（{'是' if r['stepped'] else '否'}）",
+            f(r.get('max_tilt_deg'), 1), '是' if r.get('fallen') else '否',
             ', '.join(f'{b} {v:.0f} N' for b, v in r.get('other_contacts_n', {}).items()) or '无'])+' |')
     return '\n'.join(out)
 

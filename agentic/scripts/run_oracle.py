@@ -95,6 +95,8 @@ def parse_args(argv=None):
         '(third pilot batch, experiment 7): after Arena places the box, move it SHIFT_M toward the robot (-x) and set it '
         'on a fixed 0.30 m square stand whose top is STAND_TOP_M (0: on the floor) before the robot settles '
         '(agentic/arena/low_box.py). Default: off, the box stays where Arena put it')
+    p.add_argument('--log-feet',action='store_true',help='With --command-loop (third pilot batch, experiment 7): add both '
+        'ankle-roll link positions to every row of loop/steps.jsonl (feet_pos), to see steps. Default: off')
     p.add_argument('--grasp-loop',action='store_true',help='Blocking grasp rounds on the box: latch its pose, wait, '
         'walk, reach, close both hands on measured arrival, lift; retry until success, fall or the step limit')
     p.add_argument('--latch-delay-steps',type=int,default=75,help='Control steps each round waits after latching the box pose')
@@ -341,6 +343,7 @@ def main():
     if a.command_loop:env.update(COMMAND_LOOP='1',COMMAND_TASK=a.task)
     attach=command_attach(a) if a.command_loop else None
     if attach:env['COMMAND_ATTACH']=json.dumps(attach)
+    if a.command_loop and a.log_feet:env['KVLA_LOG_FEET']='1'
     if a.command_loop and a.low_box:env['KVLA_LOW_BOX']=json.dumps({'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]})
     if a.command_loop and command_vision(a):env.update(COMMAND_VISION='1',ENABLE_DEPTH='1')
     if a.carry_goal:env['KVLA_GRASP_KEEP_RUNNING']='1'   # success no longer ends the episode
@@ -492,6 +495,7 @@ def main():
         max_steps=a.steps,
         vlm_model=str(a.vlm_model) if a.vlm_model else None,attach_box=attach)
     if a.command_loop and a.done_tail_s:record['done_tail_s']=a.done_tail_s
+    if a.command_loop and a.log_feet:record['log_feet']=True
     if a.command_loop and a.low_box:record['low_box']={'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]}
     record['arena_sha256']={f:sha(arena/f) for f in (
         'action_provider/action_provider_sonic.py','action_provider/vla_robot_current_local_runtime_v3.py',

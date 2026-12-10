@@ -78,6 +78,9 @@ class Hooks:
         robot = env.scene['robot']
         self.body_names = list(robot.body_names)
         self.wrist_ids = [self.body_names.index(f'{s}_wrist_yaw_link') for s in ('left', 'right')]
+        # third pilot batch, experiment 7 (run_oracle.py --log-feet, off by default): both ankle-roll links per step
+        self.feet_ids = ([self.body_names.index(f'{s}_ankle_roll_link') for s in ('left', 'right')]
+                         if os.environ.get('KVLA_LOG_FEET') == '1' else None)
         sensor = env.scene.sensors['contact_forces']
         self.sensor_names = list(sensor.body_names)
         self.last_success = None
@@ -467,6 +470,8 @@ class Hooks:
                'hands_closed': [bool(self.provider._left_hand_binary_state), bool(self.provider._right_hand_binary_state)],
                'hip_contact_n': hip, 'other_contacts_n': other,
                'objects': [{k: o[k] for k in ('name', 'position', 'yaw_deg', 'quat_wxyz')} for o in self.movable()]}
+        if self.feet_ids is not None:
+            row['feet_pos'] = data.body_pos_w[0, self.feet_ids].detach().cpu().numpy().tolist()
         if self.task == 'pp_box':
             from arena.grasp_scene import read_contact
             box = read_contact(env)

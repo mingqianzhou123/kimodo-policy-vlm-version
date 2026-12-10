@@ -55,7 +55,8 @@ class FakeBody:
             self.t += .1
             fallen = self.fall_at is not None and self.t >= self.fall_at
             self.steps.append({'time': self.t, 'root_pos': self.pelvis+[self.height], 'tilt_deg': 2.+self.pitch/10,
-                               'fallen': fallen, 'other_contacts_n': {}})
+                               'fallen': fallen, 'other_contacts_n': {},
+                               'feet_pos': [[-1.6, -4.9, .03], [-1.6, -5.1, .03]]})
 
     def run(self, command):
         command = validate(command)
@@ -122,7 +123,7 @@ def test_probe_ladder_and_table(tmp_path):
         floor = floor_rule(.50, r['pitch_commanded'])
         expect = min((z for z in scripted.PROBE_BOX_Z if z >= floor-1e-9), default=None)
         assert r['lowest_box_z_arrived'] == pytest.approx(expect, abs=2e-3)
-        assert r['height']['commanded'] == .50 and not r['fallen']
+        assert r['height']['commanded'] == .50 and not r['fallen'] and r['stepped'] is False
         if r['first_not_arrived'] is not None:
             assert r['first_not_arrived']['why'] in ('planner_refused', 'not arrived')
     text = table.table(rows)
