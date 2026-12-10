@@ -191,7 +191,7 @@ def ending(summary):
         return '模型宣布完成'
     if reason in ('command_budget', 'commander_call_budget', 'refused_replies', 'time_budget'):
         return '名额用完'
-    if summary is None:
+    if summary is None or reason == 'arena_ended':
         return 'Arena 结束'
     return f'其他（{reason}）'
 

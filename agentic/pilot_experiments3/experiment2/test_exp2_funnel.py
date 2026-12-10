@@ -185,6 +185,7 @@ def test_endings():
     assert f.ending({'end_reason': 'commander_done'}) == '模型宣布完成'
     assert f.ending({'end_reason': 'command_budget'}) == '名额用完'
     assert f.ending(None) == 'Arena 结束'
+    assert f.ending({'end_reason': 'arena_ended'}) == 'Arena 结束'
 
 
 def test_cell_without_a_reference():
