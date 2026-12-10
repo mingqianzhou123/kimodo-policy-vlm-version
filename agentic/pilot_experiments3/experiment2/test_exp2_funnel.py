@@ -185,3 +185,19 @@ def test_endings():
     assert f.ending({'end_reason': 'commander_done'}) == '模型宣布完成'
     assert f.ending({'end_reason': 'command_budget'}) == '名额用完'
     assert f.ending(None) == 'Arena 结束'
+
+
+def test_cell_without_a_reference():
+    """vision_codex / program_a: no ladder; stage 4 takes the first walk or turn after the lift, whoever sent it."""
+    tl = [(0., 2., {}), (2., 3., dict(closed=CLOSED, gap=.33)), (3., 8., dict(closed=CLOSED, z=REST+.15, gap=.33, left=9., right=9.))]
+    cmds = [command(0, 'hand_pose', 0., 2., 'model'), command(1, 'hand', 2., 2.6, 'model', left='close', right='close'),
+            command(2, 'hand_pose', 2.7, 3.2, 'model', z=REST+.15, z0=REST), command(3, 'walk', 4., 6., 'model'),
+            command(4, 'torso_pitch', 6.1, 7., 'model')]
+    e = episode(tl, cmds)
+    for call in e['vlm']:
+        call['ladder'] = None
+        call['source'] = 'program'
+    r = f.funnel(e, T)
+    assert r['carry_start'] == pytest.approx(4.) and r['cumulative']['held_at_carry']
+    assert [f.label(e, c, r['t_lift']) for c in e['commands']] == [
+        '程序：伸手（平移）', '程序：合手', '程序：伸手（抬起）', '程序：走路（拿着以后）', '程序：躯干前倾']

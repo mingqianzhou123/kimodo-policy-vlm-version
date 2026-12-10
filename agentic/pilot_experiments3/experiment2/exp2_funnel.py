@@ -141,9 +141,10 @@ def funnel(episode, t, done_time=None, end_reason=None):
             held2 = run_start
             break
     out['held_2s'] = held2 is not None
+    carrier = 'reference' if 'reference' in src.values() else None   # README: cells without a reference, anyone
     carry = None if t_lift is None else next(
-        (c for c in cmds if src[c['index']] == 'reference' and c['type'] in ('walk', 'turn') and c['time'] >= t_lift-1e-9
-         and not refused(c)), None)
+        (c for c in cmds if (carrier is None or src[c['index']] == carrier) and c['type'] in ('walk', 'turn')
+         and c['time'] >= t_lift-1e-9 and not refused(c)), None)
     out['held_at_carry'] = carry is not None and holding(step_at(steps, carry['time']), rest, lifted_m)
     out['reached'] = staged(episode, lifted_m)[1]
     t_board = next((s['time'] for s in steps if s.get('arena_success')), None)
@@ -204,6 +205,11 @@ QUEUE_NAMES = {'approach': ['走近'], 'carry': ['搬运行走'],
 OWNED = {1: ('stance',), 2: ('stance', 'hands'), 3: ('stance', 'hands'), 4: ('stance', 'hands'), 5: ('stance', 'hands', 'hand')}
 
 
+def commander(episode):
+    """'程序' when the calls come from a written program (vlm.jsonl source 'program'), else '模型'."""
+    return '程序' if any(v.get('source') == 'program' for v in episode.get('vlm') or []) else '模型'
+
+
 def ladder_step(episode):
     return next(((v.get('ladder') or {}).get('step') for v in episode.get('vlm') or [] if v.get('ladder')), None)
 
@@ -246,16 +252,19 @@ def label(episode, c, t_lift=None):
         return '—'
     src = sources(episode)[c['index']]
     if src == 'model':
+        who = commander(episode)
         if c['type'] == 'hand':
-            return '模型：合手' if is_hand(c, 'close') else '模型：张手'
+            return f'{who}：合手' if is_hand(c, 'close') else f'{who}：张手'
         if c['type'] == 'hand_pose':
             target = [w['position'] for w in (c.get('target') or {}).get('wrists', {}).values()]
             now = [w['position'] for w in ((c.get('measured') or {}).get('wrists') or {}).values()]
             if target and now:
                 dz = float(np.mean([p[2] for p in target])-np.mean([p[2] for p in now]))
-                return '模型：伸手（抬起）' if dz > .01 else ('模型：伸手（放低）' if dz < -.01 else '模型：伸手（平移）')
-            return '模型：伸手'
-        return f"模型：{c['type']}"
+                return f'{who}：伸手（抬起）' if dz > .01 else (f'{who}：伸手（放低）' if dz < -.01 else f'{who}：伸手（平移）')
+            return f'{who}：伸手'
+        name = {'walk': '走路', 'turn': '转身', 'pelvis_height': '骨盆高度', 'torso_pitch': '躯干前倾'}.get(c['type'], c['type'])
+        held = c['type'] in ('walk', 'turn') and t_lift is not None and c['time'] >= t_lift-1e-9
+        return f"{who}：{name}" + ('（拿着以后）' if held else '')
     name = reference_names(episode).get(c['index'])
     return f'参考：{name}' if name else f"参考：{c['type']}"
 
