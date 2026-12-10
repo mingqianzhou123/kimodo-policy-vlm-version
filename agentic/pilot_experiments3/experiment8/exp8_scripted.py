@@ -105,9 +105,11 @@ class DoorScript(ProbeScript):
     walk forward through the doorway on a line ``line_m`` from the hinge, so the body pushes the leaf open. Positions
     from the observation only; tuned on the development seeds only."""
 
-    def __init__(self, task='open_door', line_m=0.55, past_m=0.8, walk_step_m=0.7, hold_s=1.0, retry_z=0.82, **probe):
+    def __init__(self, task='open_door', line_m=0.55, past_m=0.8, walk_step_m=0.7, hold_s=1.0, retry_z=0.82,
+                 tuck=None, max_walks=4, **probe):
         super().__init__(task, **{'push_m': (), **probe})
-        self.o.update(line_m=line_m, past_m=past_m, walk_step_m=walk_step_m, hold_s=hold_s, retry_z=retry_z)
+        self.o.update(line_m=line_m, past_m=past_m, walk_step_m=walk_step_m, hold_s=hold_s, retry_z=retry_z,
+                      tuck=tuck, max_walks=max_walks)
         self.pressed, self.retried, self.through_walks = False, False, 0
 
     def hinge(self, observation):
@@ -132,6 +134,20 @@ class DoorScript(ProbeScript):
             return {'type': 'hand_pose', 'hands': pose(wrist-0.15*through, top+0.10), 'duration_s': 1.0}
         if self.stage == 'lift':
             self.stage = 'through'
+            tuck = self.o['tuck']
+            if tuck:   # fists in front of the chest (arms held while walking with closed hands), pushing the leaf
+                robot = observation['robot']
+                yaw = np.radians(robot['heading_deg'])
+                fwd, left = np.array([np.cos(yaw), np.sin(yaw)]), np.array([-np.sin(yaw), np.cos(yaw)])
+                p = _ground(robot['pelvis'])
+                hands = {s: {'position': [*map(float, p+tuck['forward_m']*fwd+k*tuck['half_m']*left), float(tuck['z'])],
+                             'palm': [float(fwd[0]), float(fwd[1]), 0.], 'fingers': [0., 0., 1.]}
+                         for s, k in (('left', 1), ('right', -1))}
+                self.queue = [{'type': 'hand_pose', 'hands': hands, 'duration_s': 1.5},
+                              {'type': 'hand', 'left': 'close', 'right': 'close'}]
+                return self.queue.pop(0)
+        if self.queue:
+            return self.queue.pop(0)
         if self.stage == 'through':
             robot = observation['robot']
             line = _obj(observation, 'doorway')
@@ -142,7 +158,7 @@ class DoorScript(ProbeScript):
             goal_t = np.dot(line['from'][:2], through)+self.o['past_m']
             p = _ground(robot['pelvis'])
             d_a, d_t = goal_a-np.dot(p, along), goal_t-np.dot(p, through)
-            if d_t > 0.06 and self.through_walks < 4:
+            if d_t > 0.06 and self.through_walks < self.o['max_walks']:
                 self.through_walks += 1
                 step = min(d_t, self.o['walk_step_m'])
                 d = step*through+d_a*along

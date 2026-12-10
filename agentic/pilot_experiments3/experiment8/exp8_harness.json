@@ -59,6 +59,25 @@
     "name": "hitch"
    },
    "_about": "Step 3 reference (no model): press the lever with the right palm until the latch reads unlocked, lift the hand, walk through the doorway near the hinge so the body pushes the leaf open. Tuned on dev_seeds only."
+  },
+  "door_ref_tuck": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.35,
+    "max_walks": 7,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    }
+   },
+   "_about": "door_ref with the fists tucked in front of the chest (hands closed, so the arms are held while walking) and shorter walks on a line 0.65 m from the hinge: the right fist pushes the leaf near its free edge. Development variant (dev seeds only)."
   }
  }
 }

@@ -97,3 +97,22 @@ def test_door_script_commands_validate():
             obs['objects'][1]['latch_unlocked'] = True
     assert out[:6] == ['walk', 'hand_pose', 'hand_pose', 'hand_pose', 'hand_pose', 'hand_pose'] and out[6:] == ['walk']*2
     assert abs(obs['robot']['pelvis'][0]-(-2.502+0.55)) < 1e-6 and obs['robot']['pelvis'][1] > 2.04+0.7
+
+
+def test_door_script_tuck_validates():
+    import json, pathlib
+    from kimodo_vla.agent.commands import validate
+    from exp8_scripted import DoorScript
+    opts = json.loads((pathlib.Path(__file__).parent/'exp8_harness.json').read_text())['commanders']['door_ref_tuck']['options']
+    obs = {'robot': {'pelvis': [-1.6, 0.2, 0.78], 'heading_deg': 90.},
+           'objects': [{'name': 'doorway', 'from': [-2.57, 2.04, 0], 'to': [-1.47, 2.04, 0], 'through': [0, 1, 0]},
+                       {'name': 'door_state', 'handle_link_pos': [-1.636, 1.937, 0.904], 'leaf_link_pos': [-2.502, 2.014, .8],
+                        'latch_unlocked': True,
+                        'handle_box_min': [-1.802, 1.873, 0.889], 'handle_box_max': [-1.621, 2.038, 0.915]}]}
+    s, out = DoorScript(**opts), []
+    while (c := s.next(obs)) is not None:
+        out.append(validate(c, None, obs['robot']['pelvis'])['type'])
+        if c['type'] == 'walk':
+            obs['robot']['pelvis'] = [obs['robot']['pelvis'][0]-c['left_m'], obs['robot']['pelvis'][1]+c['forward_m'], .78]
+    assert out[:7] == ['walk']+['hand_pose']*4+['hand_pose', 'hand'] and set(out[7:]) == {'walk'}
+    assert abs(obs['robot']['pelvis'][0]-(-2.502+0.65)) < 1e-6 and obs['robot']['pelvis'][1] > 2.04+0.7
