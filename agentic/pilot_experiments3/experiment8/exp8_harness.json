@@ -1,0 +1,20 @@
+{
+ "_about": "Experiment 8 (third pilot batch): OpenDoor in the command loop, on the HEFT main line (HITCH planner, --tracker heft). Extends experiment 3's harness (budgets, limits, planner settings and its commanders unchanged); adds the task open_door and its scripted commanders. Read by agentic/scripts/serve_oracle.py --command-loop through exp3_run.py --config.",
+ "extends": "../../pilot_experiments2/experiment3/exp3_harness.json",
+ "tasks": {
+  "open_door": {
+   "task_text": "Open the door in front of you and walk through the doorway.",
+   "dev_seeds": [94000, 94001, 94002, 94003, 94004, 94005, 94006, 94007, 94008, 94009],
+   "_dev_seeds": "Development layouts (Arena's own seeded reset of the door, test config open_door_sonic_test.yaml, object_reset_seed_source env_seed): the reference is tuned on these only. Checked not to be any official evaluation episode's group seed or episode seed (test_exp8.py).",
+   "check_seeds": [94010, 94011, 94012, 94013, 94014, 94015, 94016, 94017, 94018, 94019],
+   "_check_seeds": "Development layouts not looked at while the reference is tuned: run once each after the rule is fixed, reported apart. Not the official evaluation episodes."
+  }
+ },
+ "commanders": {
+  "look_door": {
+   "kind": "scripted", "file": "exp8_scripted.py", "name": "LookScript",
+   "planner": {"name": "hitch"},
+   "_about": "Step 2 check: scene record, a short walk, a turn there and back, the right hand closed and opened. Not a task attempt."
+  }
+ }
+}

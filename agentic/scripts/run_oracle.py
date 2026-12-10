@@ -33,7 +33,10 @@ TASKS={'pp_box':('Isaac-Move-PickPlace-Box-G129-Dex3-Wholebody','tasks/common_te
        'doubledesk':('Isaac-Move-PickPlace-DoubleDesk-G129-Dex3-Wholebody','tasks/common_test_config/base_test/doubledesk_sonic_test.yaml'),
        'sit_sofa':('Isaac-Move-Sit-Sofa-G129-Dex3-Wholebody','tasks/common_test_config/base_test/sit_sofa_sonic_test.yaml'),
        'vision_navi':('Isaac-Move-SmallWarehouse-VisionNavigation-G129-Dex3-Wholebody',
-                      'tasks/common_test_config/base_test/vision_navi_sonic_test.yaml')}
+                      'tasks/common_test_config/base_test/vision_navi_sonic_test.yaml'),
+       # third pilot batch, experiment 8: OpenDoor in the command loop (press the handle, push the door open, walk through)
+       'open_door':('Isaac-Move-Open-Door-G129-Dex3-Wholebody','tasks/common_test_config/base_test/open_door_sonic_test.yaml')}
+COMMAND_TASKS=('pp_box','sit_sofa','vision_navi','open_door')
 
 
 def sha(p):
@@ -111,9 +114,9 @@ def parse_args(argv=None):
         'and run this motion goal carrying the box (kimodo_vla/oracle/carry_policy.py); the episode then runs to --steps')
     p.add_argument('--box-speed',type=float,default=0.,help='With --box-in-region: drive the box back and forth '
         'across the region at this speed (m/s) from the first latch until a hand touches it')
-    p.add_argument('--task',choices=['pp_box','doubledesk','sit_sofa','vision_navi'],default='pp_box',help='Grasp loop task: the two-handed box '
+    p.add_argument('--task',choices=['pp_box','doubledesk','sit_sofa','vision_navi','open_door'],default='pp_box',help='Grasp loop task: the two-handed box '
         '(pp_box) or the one-handed hammer on DoubleDesk (experiment 1b; needs --stand-still and a --hammer-* placement); '
-        'command loop: pp_box or sit_sofa')
+        'command loop: pp_box, sit_sofa, vision_navi or open_door')
     p.add_argument('--hammer-at',type=float,nargs=4,metavar=('DEPTH_M','LATERAL_M','YAW_DEG','EXTRA_M'),
         help='DoubleDesk reach-map cell: grip point this far behind the table edge and to the robot\'s left, handle '
              'turned from the robot\'s left (head towards the robot positive), robot this much further back than the stance rule')
@@ -185,8 +188,8 @@ def parse_args(argv=None):
     a=p.parse_args(argv)
     a.steps=a.steps or (1450 if a.grasp_loop else 3000 if a.command_loop else 400)
     if a.command_loop:
-        if not a.commander or a.task not in ('pp_box','sit_sofa','vision_navi'):
-            raise ValueError('--command-loop needs --commander and --task pp_box, sit_sofa or vision_navi')
+        if not a.commander or a.task not in COMMAND_TASKS:
+            raise ValueError(f'--command-loop needs --commander and --task in {COMMAND_TASKS}')
         if (a.grasp_loop or a.motion_goal or a.settled_goal or a.reference_source!='kimodo' or a.root_support
                 or a.capture_vision or a.visual_markers or a.actuator_audit or a.mode!='hold' or a.box_at or a.box_in_region
                 or a.box_wide or a.stand_still or a.start_at_stance):
@@ -197,7 +200,7 @@ def parse_args(argv=None):
         if a.tracker not in TRACKERS:
             raise SystemExit(f'Tracker {a.tracker!r} is not wired into this launcher yet (wired: {sorted(TRACKERS)})')
         a.dynamics_profile=a.dynamics_profile or 'actuator'   # the aligned actuators of every walking and grasping run
-    elif a.task in ('sit_sofa','vision_navi') or a.commander or a.condition or a.after_success_steps or a.done_tail_s:
+    elif a.task in ('sit_sofa','vision_navi','open_door') or a.commander or a.condition or a.after_success_steps or a.done_tail_s:
         raise ValueError('--task sit_sofa, --commander and --condition belong to --command-loop')
     hammer=a.task=='doubledesk'
     placements=[bool(a.box_at),a.box_in_region] if not hammer else [bool(a.hammer_at),a.hammer_in_region]

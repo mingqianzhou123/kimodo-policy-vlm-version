@@ -1,0 +1,62 @@
+"""Experiment 8 (OpenDoor): the evaluation list, the development seeds, the harness, and the door-frame arithmetic."""
+import json
+import math
+from pathlib import Path
+
+import numpy as np
+
+from exp8_eval_episodes import FORMAL_REPEATS, TASK_NAME, official_episodes
+from kimodo_vla.agent.commander import load_config
+
+HERE = Path(__file__).resolve().parent
+
+
+def test_formal_episodes_fixed_by_rule():
+    every, formal = official_episodes(), official_episodes(FORMAL_REPEATS)
+    assert len(every) == 60 and len(formal) == 30
+    assert [(e['group_seed'], e['repeat_idx']) for e in formal] == [(g, r) for g in (0, 1, 2) for r in range(10)]
+    assert all(e['task_name'] == TASK_NAME for e in every)
+    assert len({e['episode_seed'] for e in every}) == 60
+
+
+def test_development_seeds_are_not_evaluation_episodes():
+    config = load_config(HERE/'exp8_harness.json')
+    task = config['tasks']['open_door']
+    seeds = set(task['dev_seeds'])|set(task['check_seeds'])
+    assert len(seeds) == 20
+    used = {e['episode_seed'] for e in official_episodes()}|{0, 1, 2}
+    assert not seeds & used
+
+
+def test_harness_extends_experiment3():
+    config = load_config(HERE/'exp8_harness.json')
+    assert 'pp_box' in config['tasks'] and 'open_door' in config['tasks']
+    assert config['commanders']['look_door']['planner']['name'] == 'hitch'
+
+
+def test_look_script_has_five_commands():
+    from exp8_scripted import LookScript
+    from kimodo_vla.agent.commands import validate
+    script, out = LookScript(), []
+    while (c := script.next({})) is not None:
+        out.append(validate(c))
+    assert [c['type'] for c in out] == ['walk', 'turn', 'turn', 'hand', 'hand']
+
+
+def test_door_frame_and_success_parts():
+    from arena.door_state import door_frame_coords, success_parts
+    # door at the origin, not turned: x_local is x, y_local is y
+    assert door_frame_coords([0.3, 0.7], [0., 0.], 0.) == (0.3, 0.7)
+    xl, yl = door_frame_coords([1., 0.], [0., 0.], math.pi/2)
+    assert abs(xl) < 1e-9 and abs(yl+1.) < 1e-9
+    upright = [1., 0., 0., 0.]
+    parts = success_parts(np.array([0.1, 0.6, 0.75]), upright, [0., 0.], 0., True, -65.)
+    assert parts['standing'] and parts['strict'] and parts['legacy'] and parts['passed_strict_clearance']
+    parts = success_parts(np.array([0.1, 0.0, 0.75]), upright, [0., 0.], 0., True, 65.)
+    assert parts['strict'] and not parts['legacy']        # the strict rule does not ask for the walk through
+    parts = success_parts(np.array([0.1, 0.6, 0.75]), upright, [0., 0.], 0., False, 80.)
+    assert not parts['strict'] and parts['legacy']        # the legacy rule ignores the latch and the leaf
+    parts = success_parts(np.array([0.1, 0.6, 0.30]), upright, [0., 0.], 0., True, 80.)
+    assert not parts['standing'] and not parts['strict'] and not parts['legacy']
+    parts = success_parts(np.array([0.1, 0.6, 0.75]), upright, [0., 0.], 0., True, float('nan'))
+    assert not parts['leaf_open'] and not parts['strict']
