@@ -1,0 +1,14 @@
+{
+ "_about": "Batch 3, experiment 1 (README.md here): the write-a-program cells C and D of experiment 5 evaluated with the draft Codex wrote before practice (versions/v0.py) instead of the practised program (program.py = versions/v8.py). Everything else is experiment 5's program_c / program_d entry unchanged; paths resolve from this folder.",
+ "extends": "../../pilot_experiments2/experiment5/exp5_harness.json",
+ "commanders": {
+  "program_c_v0": {"kind": "ladder", "file": "../../pilot_experiments2/experiment5/exp5_arms.py", "arm": "program", "cell": "c",
+                   "program_file": "versions/v0.py", "tool": false, "limits_from": "codex_gpt",
+                   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json", "planner": {"name": "hitch"},
+                   "_about": "Cell C's draft before practice (KVLA_EXP5_PROGRAMS/c/versions/v0.py), no tool; otherwise program_c."},
+  "program_d_v0": {"kind": "ladder", "file": "../../pilot_experiments2/experiment5/exp5_arms.py", "arm": "program", "cell": "d",
+                   "program_file": "versions/v0.py", "tool": true, "limits_from": "codex_gpt",
+                   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json", "planner": {"name": "hitch"},
+                   "_about": "Cell D's draft before practice (KVLA_EXP5_PROGRAMS/d/versions/v0.py), with the tool; otherwise program_d."}
+ }
+}

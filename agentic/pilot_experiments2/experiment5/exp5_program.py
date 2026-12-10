@@ -35,11 +35,18 @@ class ProgramTimeout(Exception):
     pass
 
 
-def program_path(cell):
+def program_path(cell, program_file=None):
+    """``program_file`` (added for batch 3's experiment 1, off by default): another file in the cell's folder, e.g.
+    ``versions/v0.py`` (the draft before practice); None keeps ``program.py``."""
     root = os.environ.get('KVLA_EXP5_PROGRAMS')
     if not root:
         raise RuntimeError('KVLA_EXP5_PROGRAMS is not set (the folder with one <cell>/program.py per cell)')
-    return Path(root)/cell/'program.py'
+    if program_file is None:
+        return Path(root)/cell/'program.py'
+    relative = Path(program_file)
+    if relative.is_absolute() or '..' in relative.parts or relative.suffix != '.py':
+        raise ValueError(f'program_file must be a .py file inside the cell folder, not {program_file!r}')
+    return Path(root)/cell/relative
 
 
 def short(exc):
@@ -132,11 +139,11 @@ class ProgramCommander(Carrying):
 
 def make_program_commander(spec, config):
     """``spec``: ``cell`` (folder under KVLA_EXP5_PROGRAMS), ``tool`` (bool), ``limits_from`` (the commander whose
-    limits apply: the model's), ``thresholds``."""
+    limits apply: the model's), ``thresholds``; optional ``program_file`` (see ``program_path``; absent: program.py)."""
     commanders = config['commanders']
     limits = {**config.get('limits', {}), **commanders[spec['limits_from']].get('limits', {})}
     thresholds = json.loads((Path(spec['_dir'])/spec['thresholds']).read_text())
     lifted = thresholds['lifted_height_m']
     lifted = lifted['value'] if isinstance(lifted, dict) else lifted
-    return ProgramCommander(program_path(spec['cell']), limits, lifted, tool=spec.get('tool', False),
+    return ProgramCommander(program_path(spec['cell'], spec.get('program_file')), limits, lifted, tool=spec.get('tool', False),
                             timeout_s=spec.get('timeout_s', TIMEOUT_S))
