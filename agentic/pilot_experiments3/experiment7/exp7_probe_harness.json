@@ -1,9 +1,9 @@
 {
- "_about": "Experiment 7, step 1 only: the squat probe (exp7_scripted.SquatProbe), one commander per pelvis height. Extends exp7_harness.json; only the command budget is wider (a probe episode sends up to about 60 commands, most of them 0.6 s holds). Not used for any other step.",
+ "_about": "Experiment 7, step 1 only: the squat probe (exp7_scripted.SquatProbe), one commander per pelvis height. Extends exp7_harness.json; only the command budget is wider (a probe episode: 4 leans x 2 distances x up to 6 reaches + 6 holds + 1 rest, about 110 commands at most). Not used for any other step. Version 2 (12-11 02:10): two box distances and a rest pose after every ladder; version 1 (one distance 0.45 m, hands back to the first rung) played h070 once, see README step 1.",
  "extends": "exp7_harness.json",
  "budgets": {
-  "max_commands": 90,
-  "max_commander_calls": 120
+  "max_commands": 140,
+  "max_commander_calls": 180
  },
  "commanders": {
   "squat_h070": {
@@ -29,10 +29,13 @@
      0.18,
      0.105
     ],
-    "ahead_m": 0.45,
     "arrival_m": 0.05,
     "arrival_deg": 20.0,
-    "stand_m": 0.76
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
    }
   },
   "squat_h060": {
@@ -58,10 +61,13 @@
      0.18,
      0.105
     ],
-    "ahead_m": 0.45,
     "arrival_m": 0.05,
     "arrival_deg": 20.0,
-    "stand_m": 0.76
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
    }
   },
   "squat_h050": {
@@ -87,10 +93,13 @@
      0.18,
      0.105
     ],
-    "ahead_m": 0.45,
     "arrival_m": 0.05,
     "arrival_deg": 20.0,
-    "stand_m": 0.76
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
    }
   },
   "squat_h045": {
@@ -116,10 +125,13 @@
      0.18,
      0.105
     ],
-    "ahead_m": 0.45,
     "arrival_m": 0.05,
     "arrival_deg": 20.0,
-    "stand_m": 0.76
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
    }
   },
   "squat_h040": {
@@ -145,10 +157,13 @@
      0.18,
      0.105
     ],
-    "ahead_m": 0.45,
     "arrival_m": 0.05,
     "arrival_deg": 20.0,
-    "stand_m": 0.76
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
    }
   }
  }

@@ -118,7 +118,9 @@ def test_probe_ladder_and_table(tmp_path):
     assert kinds[0] == 'pelvis_height' and kinds[-1] == 'pelvis_height' and kinds.count('torso_pitch') == 4   # 15, 30, 45, back to 0
     body.write(tmp_path/'run')
     rows = table.cells(tmp_path/'run')
-    assert [r['pitch_commanded'] for r in rows] == [0., 15., 30., 45.]
+    assert [r['pitch_commanded'] for r in rows] == [0., 0., 15., 15., 30., 30., 45., 45.]
+    assert [r['ahead_m'] for r in rows] == pytest.approx([.30, .45]*4)
+    assert all(r['rest'] == 'completed' for r in rows)
     for r in rows:
         floor = floor_rule(.50, r['pitch_commanded'])
         expect = min((z for z in scripted.PROBE_BOX_Z if z >= floor-1e-9), default=None)
@@ -130,13 +132,32 @@ def test_probe_ladder_and_table(tmp_path):
     assert text.count('\n') == 2+len(rows)-1
 
 
-def test_probe_stops_a_ladder_at_the_first_failure_and_raises_hands_first():
+def test_probe_stops_a_ladder_at_the_first_failure_and_rests_hands_after_each():
     body = FakeBody(lambda h, p: .40)
     body.play(scripted.SquatProbe(height_m=.70, pitches_deg=(0, 15)))
-    reaches = [box for c in body.commands if c['kind'] == 'start' and c['type'] == 'hand_pose'
-               for box in [round(np.mean([g['position'][2] for g in c['target']['wrists'].values()])-table.WRIST_ABOVE_CENTRE, 3)]]
-    # 0.555, 0.405 arrive; 0.33 lands short (ladder stops); hands back to 0.555; same for lean 15
-    assert reaches == [.555, .405, .33, .555, .555, .405, .33, .555]
+    sequence = []
+    for c in body.commands:
+        if c['kind'] != 'start' or c['type'] not in ('hand_pose', 'torso_pitch'):
+            continue
+        if c['type'] == 'torso_pitch':
+            sequence.append(('lean', c['command']['pitch_deg']))
+            continue
+        z, ahead = table.box_z_of(c['target']), table.box_ahead_of(c['target'], -1.6)
+        sequence.append((z, ahead) if table.is_rung(z, ahead) else 'rest')
+    # each ladder: 0.555, 0.405 arrive; 0.33 lands short (ladder stops); then the hands rest; near box first, then far
+    ladder = lambda d: [(.555, d), (.405, d), (.33, d), 'rest']
+    assert sequence == ladder(.30)+ladder(.45)+[('lean', 15.)]+ladder(.30)+ladder(.45)+[('lean', 0.)]
+
+
+def test_table_reads_a_refused_first_rung(tmp_path):
+    body = FakeBody(lambda h, p: .80)   # everything out of reach: every ladder is refused at its first rung
+    body.play(scripted.SquatProbe(height_m=.70, pitches_deg=(0,)))
+    folder = tmp_path/'run'
+    body.write(folder)
+    rows = table.cells(folder)
+    assert len(rows) == 2 and all(r['first_not_arrived']['why'] == 'planner_refused' for r in rows)
+    assert all(r['first_not_arrived']['box_z'] == pytest.approx(.555) for r in rows)
+    assert '0.555：规划器拒收' in table.table(rows)
 
 
 def test_probe_needs_the_start_facing_x():
@@ -187,7 +208,7 @@ def test_launcher_low_box_option(tmp_path):
 def test_harness_loads():
     from kimodo_vla.agent.commander import load_config
     probe = load_config(HERE/'exp7_probe_harness.json')
-    assert probe['budgets']['max_commands'] == 90
+    assert probe['budgets']['max_commands'] == 140
     assert {'squat_h070', 'squat_h060', 'squat_h050', 'squat_h045', 'squat_h040', 'stand_still', 'scripted_hitch_main2',
             'codex_gpt'} <= set(probe['commanders'])
     main = load_config(HERE/'exp7_harness.json')

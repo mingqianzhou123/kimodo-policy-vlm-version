@@ -36,40 +36,73 @@ def wrist_errors(observation, targets):
     return out
 
 
-class SquatProbe:
-    """Step 1. ``height_m``: the pelvis_height of this episode. For each lean in ``pitches_deg``: torso_pitch, then the
-    open hands go to the ``pre`` pose of the first batch's grasp (beside the box, palms facing) of an imaginary box
-    ``ahead_m`` in front of where the pelvis stood at the start, its centre at each of ``box_z_m`` in turn, each reach
-    followed by a 0.6 s hold. The ladder stops at the first reach the planner refuses or that leaves a wrist more than
-    ``arrival_m`` / ``arrival_deg`` off (the frozen judge's link-3 thresholds); the hands then go back to the first
-    rung before the next lean. At the end: lean 0, pelvis ``stand_m``, done."""
+PROBE_AHEAD = (.30, .45)   # box centre ahead of the feet: just past the toes; where P&PBox's reference holds it
+REST_AHEAD_M, REST_ABOVE_M = .20, .20   # hands-back pose, relative to the pelvis as it is at that moment
 
-    def __init__(self, task=None, height_m=.60, pitches_deg=(0, 15, 30, 45), box_z_m=PROBE_BOX_Z, ahead_m=.45,
+
+class SquatProbe:
+    """Step 1. ``height_m``: the pelvis_height of this episode. For each lean in ``pitches_deg``: torso_pitch, then for
+    each distance in ``ahead_m`` a ladder: the open hands go to the ``pre`` pose of the first batch's grasp (beside the
+    box, palms facing) of an imaginary box whose centre is that far in front of where the pelvis stood at the start
+    (= over the feet, which do not move unless the robot steps), its centre at each of ``box_z_m`` in turn, each reach
+    followed by a 0.6 s hold. A ladder stops at the first reach the planner refuses or that leaves a wrist more than
+    ``arrival_m`` / ``arrival_deg`` off (the frozen judge's link-3 thresholds). After every ladder the hands go back to
+    a rest pose near the pelvis (``REST_*``; the planner keeps the last hand targets through a torso_pitch, so a lean
+    change with the hands still out is refused). At the end: lean 0, pelvis ``stand_m``, done."""
+
+    def __init__(self, task=None, height_m=.60, pitches_deg=(0, 15, 30, 45), box_z_m=PROBE_BOX_Z, ahead_m=PROBE_AHEAD,
                  arrival_m=.05, arrival_deg=20., stand_m=.76):
         self.height_m, self.pitches = float(height_m), [float(p) for p in pitches_deg]
-        self.box_z, self.ahead_m = [float(z) for z in box_z_m], float(ahead_m)
+        self.box_z = [float(z) for z in box_z_m]
+        self.ahead = [float(d) for d in (ahead_m if isinstance(ahead_m, (list, tuple)) else [ahead_m])]
         self.arrival_m, self.arrival_deg, self.stand_m = float(arrival_m), float(arrival_deg), float(stand_m)
         self.grasp = json.loads(GRASP_CONFIG.read_text())['policy']
-        self.stage, self.pitch_i, self.rung, self.lean = 'start', 0, 0, 0.
+        self.stage, self.pitch_i, self.dist_i, self.rung, self.lean = 'start', 0, 0, 0, 0.
         self.targets, self.feet, self.log = None, None, []
 
-    def reach(self, k):
-        """The ``pre`` wrists of the imaginary box at rung ``k`` (world frame; the robot faces +x at the start)."""
-        centre = [self.feet[0]+self.ahead_m, self.feet[1], self.box_z[k]]
+    def hands(self, centre):
+        """``pre`` wrists of a box centred at ``centre`` facing +x (world frame), as hand_pose ``hands``."""
         w = waypoints(centre, [1., 0., 0., 0.], self.feet, self.grasp)
         hands = {}
         for i, side in enumerate(('left', 'right')):
             rotation = np.asarray(w['rotation'][i])
             palm, fingers = (-rotation[:, 1] if side == 'left' else rotation[:, 1]), rotation[:, 0]
             hands[side] = {'position': [float(v) for v in w['pre'][i]], 'palm': palm.tolist(), 'fingers': fingers.tolist()}
-        self.targets = hands
+        return hands
+
+    def reach(self, k):
+        """The imaginary box at rung ``k`` of the current distance (the robot faces +x at the start)."""
+        centre = [self.feet[0]+self.ahead[self.dist_i], self.feet[1], self.box_z[k]]
+        self.targets = self.hands(centre)
+        return {'type': 'hand_pose', 'hands': self.targets, 'duration_s': 1.5}
+
+    def rest(self, observation):
+        """Hands back: the same grasp pose, wrists ``REST_AHEAD_M`` ahead of and ``REST_ABOVE_M`` above the pelvis now."""
+        self.stage = 'rest'
+        pelvis = observation['robot']['pelvis']
+        hands = self.hands([self.feet[0], self.feet[1], 0.])
+        for side in hands:
+            hands[side]['position'] = [pelvis[0]+REST_AHEAD_M, hands[side]['position'][1], pelvis[2]+REST_ABOVE_M]
+        self.targets = None
         return {'type': 'hand_pose', 'hands': hands, 'duration_s': 1.5}
+
+    def after_rest(self):
+        self.dist_i += 1
+        if self.dist_i < len(self.ahead):
+            self.stage, self.rung = 'reach', 0
+            return self.reach(0)
+        self.dist_i = 0
+        return self.next_lean()
 
     def next_lean(self):
         self.pitch_i += 1
         if self.pitch_i < len(self.pitches):
             self.stage = 'lean'
-            return self.lean_command(self.pitches[self.pitch_i])
+            command = self.lean_command(self.pitches[self.pitch_i])
+            if command:
+                return command
+            self.stage, self.rung = 'reach', 0
+            return self.reach(0)
         self.stage = 'unlean'
         return self.lean_command(0.) or self.stand_up()
 
@@ -102,33 +135,27 @@ class SquatProbe:
             self.stage, self.rung = 'reach', 0
             return self.reach(0)
         if self.stage == 'reach':
+            cell = {'pitch': self.pitches[self.pitch_i], 'ahead': self.ahead[self.dist_i], 'rung': self.rung}
             if refused:
-                self.log.append({'pitch': self.pitches[self.pitch_i], 'rung': self.rung, 'stop': 'planner_refused'})
-                return self.raise_hands()
+                self.log.append({**cell, 'stop': 'planner_refused'})
+                return self.rest(observation)
             self.stage = 'hold'
             return dict(HOLD)
         if self.stage == 'hold':
             errors = wrist_errors(observation, self.targets)
             arrived = all(d <= self.arrival_m and a <= self.arrival_deg for d, a in errors.values())
-            self.log.append({'pitch': self.pitches[self.pitch_i], 'rung': self.rung, 'arrived': arrived,
-                             'errors': {s: list(e) for s, e in errors.items()}})
+            self.log.append({'pitch': self.pitches[self.pitch_i], 'ahead': self.ahead[self.dist_i], 'rung': self.rung,
+                             'arrived': arrived, 'errors': {s: list(e) for s, e in errors.items()}})
             if arrived and self.rung+1 < len(self.box_z):
                 self.rung += 1
                 self.stage = 'reach'
                 return self.reach(self.rung)
-            return self.raise_hands()
-        if self.stage == 'raise':
-            return self.next_lean()
+            return self.rest(observation)
+        if self.stage == 'rest':   # whatever became of the rest pose, go on (its result is in the log)
+            return self.after_rest()
         if self.stage == 'unlean':
             return self.stand_up()
         return None
-
-    def raise_hands(self):
-        """Hands back to the first rung before the next lean (nothing to do if the ladder stopped there)."""
-        self.stage = 'raise'
-        if self.rung == 0:
-            return self.next_lean()
-        return self.reach(0)
 
 
 class StandStill:
