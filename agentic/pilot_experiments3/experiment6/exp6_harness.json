@@ -30,6 +30,21 @@
    "close_amount": {"right": 0.6},
    "_about": "Staged development runs: as scripted_dd, ends after lifting the hammer and holding it 2 s.",
    "options": {"stop_after": "lift"}
+  },
+  "codex_dd": {
+   "kind": "vlm",
+   "limits": {
+    "_about": "As experiment 5's codex_gpt (experiment 3's gpt entry): a walk stops at 1.9 m, pelvis 0.40-0.79 m, what the kinematic planner carries out.",
+    "walk_max_m": 1.9,
+    "pelvis_height_m": [0.4, 0.79]
+   },
+   "planner": {"name": "hitch"},
+   "close_amount": {"left": 0.6, "right": 0.6},
+   "backend": "codex",
+   "page": "../../pilot_experiments2/experiment3/vlm-config.md",
+   "max_tokens": 400,
+   "api": {"model": "gpt-6.2-astra", "reasoning_effort": "medium", "timeout_s": 300},
+   "_about": "Model in full command on DoubleDesk (coordinator 2026-12-11, for the user): experiment 5's codex_gpt unchanged (gpt-6.2-astra through the official Codex CLI on the user's ChatGPT subscription, reasoning medium, the frozen prompt page c7dfe88, same limits and planner), with the DoubleDesk task text and observation, and both hands closing to 0.6 of Arena's fist as the reference's right hand (a full fist throws the hammer out). Binary from $CODEX_BIN, sign-in from $CODEX_HOME (the experiment's own folder, never /root/.codex)."
   }
  }
 }

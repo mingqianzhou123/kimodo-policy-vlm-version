@@ -69,6 +69,14 @@ def test_harness_extends_experiment_3_without_changing_it():
         commander = ScriptedCommander.from_file(Path(spec['_dir'])/spec['file'], spec['name'],
                                                 {**spec.get('options', {}), 'task': 'dd_basket'}, config['limits'])
         assert commander.script is not None
+    codex = config['commanders']['codex_dd']
+    exp5 = load_config(HERE.parents[1]/'pilot_experiments2'/'experiment5'/'exp5_harness.json')['commanders']['codex_gpt']
+    same = ('kind', 'limits', 'planner', 'backend', 'max_tokens', 'api')
+    bare = lambda spec: {k: ({i: j for i, j in v.items() if i != '_about'} if isinstance(v, dict) else v)
+                         for k, v in spec.items() if k in same}
+    assert bare(codex) == bare(exp5)
+    assert (Path(codex['_dir'])/codex['page']).resolve() == (Path(exp5['_dir'])/exp5['page']).resolve()
+    assert codex['close_amount'] == {'left': 0.6, 'right': 0.6}
 
 
 def test_faces_the_hammer_table_then_walks_to_the_first_batch_stance():
@@ -194,3 +202,25 @@ def test_readings_dropped_on_the_way(tmp_path):
 def test_wilson():
     assert wilson(27, 30) == pytest.approx([.744, .965], abs=1e-3)
     assert wilson(0, 0) is None
+
+
+def test_readings_follow_the_hand_that_closed_and_cut_at_done(tmp_path):
+    steps = []
+    for i in range(1000):
+        t = i*.02
+        closed = 4. <= t < 10.
+        z = .76 if t < 5 else .96 if t < 10 else .80
+        xy = (-2.9, -3.0) if t < 7 else (-2.8, -.15)
+        steps.append({'time': t, 'hands_closed': [closed, False], 'objects': [{'name': 'hammer', 'position': [*xy, z]}],
+                      'hammer_contact': {'left_n': 5. if closed else 0., 'right_n': 0.}, 'fallen': False,
+                      **({'arena_success': t >= 9.} if i % 5 == 0 else {})})
+    commands = [{'kind': 'start', 'index': 0, 'type': 'hand', 'time': 4., 'command': {'type': 'hand', 'left': 'close'}},
+                {'kind': 'start', 'index': 1, 'type': 'hand', 'time': 6., 'command': {'type': 'hand', 'right': 'open'}},
+                {'kind': 'start', 'index': 2, 'type': 'hand', 'time': 10., 'command': {'type': 'hand', 'left': 'open'}},
+                {'kind': 'start', 'index': 3, 'type': 'done', 'time': 11., 'command': {'type': 'done'}}]
+    run = write_run(tmp_path, steps, commands)
+    (run/'loop'/'done.json').write_text(json.dumps({'done_time': 11., 'done_tail_s': 6.}))
+    whole, cut = readings(run), readings(run, cut=True)
+    assert whole['hand'] == 'left' and whole['opened_s'] == pytest.approx(10.)
+    assert whole['kept'] is True and whole['stage'] == 'kept' and whole['done_s'] == pytest.approx(11.)
+    assert cut['kept'] is None and cut['stage'] == 'released' and cut['arena']['success'] is True

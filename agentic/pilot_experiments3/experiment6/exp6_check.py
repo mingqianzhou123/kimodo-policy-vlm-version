@@ -1,15 +1,22 @@
 """Experiment 6 readings for DoubleDesk runs: Arena's verdict, the "kept" rule, and how far each run got.
 
-    python agentic/pilot_experiments3/experiment6/exp6_check.py '<run-folder glob under $KVLA_AGENTIC_RUNS>' ... [--summary]
+    python agentic/pilot_experiments3/experiment6/exp6_check.py '<run-folder glob under $KVLA_AGENTIC_RUNS>' ... [--cut] [--summary]
+
+Two readings, as experiment 5's Codex cells: the whole log (default; the reference's only reading, and "with the 6 s
+tail" for a model cell run with --done-tail-s 6), and --cut, the log up to the moment the commander said done
+(``loop/done.json``), as an episode without the tail would have it; Arena's verdict is then read from the logged
+samples up to that moment, not from episode.json. A run that did not end with done reads the same both ways.
 
 Per run (one JSON line):
   arena        Arena's own verdict (episode.json: success, failure_reason) and the first logged moment its check passed
-               (the hammer's centre of mass in the basket's goal box, not on the floor), with whether the right hand
-               was still closed then
-  kept         success beside Arena's: after the first right-hand opening that follows a closing, ``kept_hold_s`` later
+               (the hammer's centre of mass in the basket's goal box, not on the floor), with whether the grasping
+               hand was still closed then
+  hand         the grasping hand: the hand(s) of the first command that closes a hand (the reference: right; a model
+               may use either or both). "Opening" below is the first later command that opens any of them
+  kept         success beside Arena's: after the first opening of the grasping hand that follows its closing, ``kept_hold_s`` later
                Arena's check holds on every logged sample within ``kept_window_steps`` and both hands press the hammer
                with less than ``hands_off_n`` (exp6_thresholds.json; None when the log ends first)
-  stage        the furthest stage reached: none / closed (the right hand closed after a reach) / lifted (hammer centre
+  stage        the furthest stage reached: none / closed (the grasping hand closed) / lifted (hammer centre
                ``lifted_m`` above where it lay, hand closed) / over_basket (held with its centre over the goal box's
                footprint) / released / kept
   fallen, refused commands, end reason
@@ -50,7 +57,17 @@ def wilson(k, n, z=1.96):
     return [round(centre-half, 3), round(centre+half, 3)]
 
 
-def readings(run, t=None):
+def done_time(loop, summary):
+    path = loop/'done.json'
+    if path.exists():
+        return json.loads(path.read_text()).get('done_time')
+    return summary.get('done_time')
+
+
+SIDES = ('left', 'right')
+
+
+def readings(run, t=None, cut=False):
     t = t or json.loads(THRESHOLDS.read_text())
     run = Path(run)
     loop = run/'loop'
@@ -58,25 +75,35 @@ def readings(run, t=None):
     scene = json.loads((loop/'scene.json').read_text()) if (loop/'scene.json').exists() else {}
     episode = json.loads((run/'episode.json').read_text()) if (run/'episode.json').exists() else {}
     summary = json.loads((loop/'summary.json').read_text()) if (loop/'summary.json').exists() else {}
-    out = {'run': run.name, 'arena': {'success': episode.get('success'), 'failure_reason': episode.get('failure_reason')},
+    done = done_time(loop, summary)
+    out = {'run': run.name, 'reading': 'cut' if cut else 'whole', 'done_s': None if done is None else round(done, 2),
+           'arena': {'success': episode.get('success'), 'failure_reason': episode.get('failure_reason')},
            'end_reason': summary.get('end_reason'), 'stage': 'none', 'kept': None}
+    if cut and done is not None:
+        steps = [r for r in steps if r['time'] <= done+1e-9]
+        commands = [c for c in commands if c['time'] <= done+1e-9]
+        out['arena'] = {'success': any(r.get('arena_success') for r in steps), 'failure_reason': None}
     if not steps:
         return out
     times = np.array([r['time'] for r in steps])
     first = next((r for r in steps if r.get('arena_success')), None)
-    out['arena'].update(first_s=None if first is None else round(first['time'], 2),
-                        held_then=None if first is None else bool(first['hands_closed'][1]))
     ends = [c for c in commands if c['kind'] == 'end']
     refused = {c['index'] for c in ends if c.get('status') == 'planner_refused'}
     starts = [c for c in commands if c['kind'] == 'start' and c['index'] not in refused]
     out['refused'] = len(refused)
     out['fallen_s'] = next((round(r['time'], 2) for r in steps if r.get('fallen')), None)
-    closed = next((c['time'] for c in starts if c['type'] == 'hand' and c['command'].get('right') == 'close'), None)
-    opened = next((c['time'] for c in starts if c['type'] == 'hand' and c['command'].get('right') == 'open'
-                   and closed is not None and c['time'] > closed), None)
+    grip = next((c for c in starts if c['type'] == 'hand' and 'close' in [c['command'].get(s) for s in SIDES]), None)
+    hand = [i for i, s in enumerate(SIDES) if grip is not None and grip['command'].get(s) == 'close']
+    closed = None if grip is None else grip['time']
+    opened = next((c['time'] for c in starts if c['type'] == 'hand' and closed is not None and c['time'] > closed
+                   and any(c['command'].get(SIDES[i]) == 'open' for i in hand)), None)
+    holding = lambda r: any(r['hands_closed'][i] for i in hand)
+    out['hand'] = '+'.join(SIDES[i] for i in hand) or None
+    out['arena'].update(first_s=None if first is None else round(first['time'], 2),
+                        held_then=None if first is None else holding(first))
     rest = np.asarray(hammer(steps[0]), float)
     goal = next((o for o in scene.get('objects', []) if o['name'] == 'basket_goal'), None)
-    held = [r for r in steps if r['hands_closed'][1] and closed is not None and r['time'] >= closed
+    held = [r for r in steps if holding(r) and closed is not None and r['time'] >= closed
             and (opened is None or r['time'] < opened)]
     lift = max((hammer(r)[2]-rest[2] for r in held), default=None)
     over = goal is not None and any(goal['min'][0] <= hammer(r)[0] <= goal['max'][0] and goal['min'][1] <= hammer(r)[1] <= goal['max'][1]
@@ -126,12 +153,12 @@ def summarize(rows):
 def main():
     sys.path.insert(0, str(HERE.parents[1]/'scripts'))
     from paths import RUNS
-    args = [a for a in sys.argv[1:] if a != '--summary']
+    args = [a for a in sys.argv[1:] if a not in ('--summary', '--cut')]
     rows = []
     for pattern in args:
         for run in sorted(glob.glob(str(RUNS/pattern))):
             if os.path.isdir(run):
-                rows.append(readings(run))
+                rows.append(readings(run, cut='--cut' in sys.argv))
                 print(json.dumps(rows[-1]))
     if '--summary' in sys.argv:
         print(json.dumps(summarize(rows)))
