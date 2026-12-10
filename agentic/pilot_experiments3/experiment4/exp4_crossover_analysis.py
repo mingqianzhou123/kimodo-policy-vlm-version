@@ -43,9 +43,11 @@ GATE_PP, GATE_P = 25., .01
 MOVED_M = .01
 
 # experiment 2's naming of reference commands, extended to the two cells (README: drop timing labels only)
-F.OWNED.update({'P': ('stance', 'approach'), 'Q': ('stance', 'hands', 'grip'), 'Q2': ('stance', 'hands', 'grip', 'regrasp')})
+F.OWNED.update({'P': ('stance', 'approach'), 'Q': ('stance', 'hands', 'grip'),
+                'Q2': ('stance', 'hands', 'grip', 'regrasp', 'reset')})
 F.QUEUE_NAMES['grasp_after_close'] = ['合手', '往里压', '抬起', '往身体收', '后退']
 F.QUEUE_NAMES['rewalk'] = ['重新走位']
+F.QUEUE_NAMES['reset'] = ['两手复位到开局姿态']
 F.QUEUE_NAMES['grasp_after_rewalk'] = ['靠近路径（重新走位后）']*3+['合手', '往里压', '抬起', '往身体收', '后退']
 
 
@@ -157,6 +159,11 @@ def handover(run, name):
         walks = [e for e in episode.get('ladder') or [] if e.get('event') == 're-walk done']
         out['rewalk_commands'] = walks[0]['walks'] if walks else None
         out['rewalk_pelvis_m'] = walks[0].get('pelvis_moved_m') if walks else None
+        # second version (README "Q2 第二版"): the reset of both wrists to their start pose, done or refused
+        reset = next((e for e in episode.get('ladder') or [] if e.get('event') in ('reset done', 'reset refused')), None)
+        out['reset'] = None if reset is None else {
+            'refused': reset['event'] == 'reset refused', 'wrist_off_m': reset.get('wrist_off_m'),
+            'reason': (lambda m: m[1] if m else str(reset.get('error') or '')[:60])(REASON.search(str(reset.get('error') or '')))}
     if name == 'P':
         out['before_close'] = model_moves_before_close(episode, t)
     return out
@@ -309,9 +316,18 @@ def q_after_table(cells, name='Q'):
     not_held = [k for k, r in clean.items() if r['cumulative']['closed'] is True and r['cumulative']['held_2s'] is not True]
     reasons = Counter(x for r in closed.values() for x in r['handover']['reference_after']['reasons'])
     stopped = [k for k, r in closed.items() if r['handover']['reference_after']['stopped']]
+    # the refusal that stopped the reference (its first refused hand_pose), split as 总控 asked: the hand cannot reach
+    # (HAND_REACH_LIMIT) or the arm cannot hold the pose (HAND_POSE_UNREACHABLE), others apart
+    first = {k: next((x.split(':', 1)[1] for x in closed[k]['handover']['reference_after']['reasons']
+                      if x.startswith('hand_pose:')), None) for k in stopped}
+    split = Counter('够不着' if v == 'HAND_REACH_LIMIT' else '姿态保持不住' if v == 'HAND_POSE_UNREACHABLE'
+                    else f'其他（{v}）' for v in first.values())
     out = [f"- 模型合过手（交接了）的回合：{len(closed)}/{len(rows)}；没合手：{len(rows)-len(closed)}。",
            f"- 交接以后参考的伸手被规划器拒收过的回合：{len(refused)}（{'、'.join(sorted(refused)) or '无'}）；参考因此停下的回合：{len(stopped)}。",
            f"- 拒收理由（指令类型:理由，次数）：{'；'.join(f'{k} ×{v}' for k, v in reasons.most_common()) or '无'}。",
+           f"- 参考停下的回合按停下那一条伸手的理由：手够不着（HAND_REACH_LIMIT）{split['够不着']}、"
+           f"姿态保持不住（HAND_POSE_UNREACHABLE）{split['姿态保持不住']}"
+           + ''.join(f"、{k} {v}" for k, v in split.items() if k.startswith('其他')) + "。",
            f"- 没有拒收、两手合上了、却没拿住 2 s 的回合（“夹上了但没拿住”）：{len(not_held)}（{'、'.join(not_held) or '无'}）。", '']
     return out
 
@@ -387,7 +403,15 @@ def main():
         text += ['### Q2：重新走位和参考接手以后被拒收的指令', '',
                  f"- 交接以后参考重新走了位（发过走或转）的回合：{sum(bool(v) for v in walked.values())}/{len(walked)}；"
                  f"站位在容差内、没走的：{sum(v == 0 for v in walked.values())}；"
-                 f"走了位的回合（走/转指令条数 / 骨盆移动）：{listed}。"] + q_after_table(cells, 'Q2')
+                 f"走了位的回合（走/转指令条数 / 骨盆移动）：{listed}。"]
+        resets = {k: h.get('reset') for k, h in handed.items()}
+        refused = sorted(k for k, v in resets.items() if v and v['refused'])
+        offs = [max(v['wrist_off_m'].values()) for v in resets.values() if v and not v['refused'] and v.get('wrist_off_m')]
+        why = '、'.join(f"{k} {resets[k]['reason']}" for k in refused) or '无'
+        text += [f"- 两手复位（第二版）：执行了 {sum(1 for v in resets.values() if v and not v['refused'])}、"
+                 f"被拒 {len(refused)}（{why}）、"
+                 f"没有复位记录 {sum(v is None for v in resets.values())}；复位后两手腕里离开局位姿较远的那只：中位 "
+                 f"{fmt(100*float(np.median(offs)), 1) if offs else '—'} cm（{len(offs)} 个回合）。"] + q_after_table(cells, 'Q2')
     text += ['### P：模型合手之前有没有挪开参考摆好的手', ''] + p_before_table(cells)
     text += ['### 漏斗（累积通过数）', ''] + F.funnel_table(cells)
     text += ['### 结束方式和观察时间', ''] + F.ending_table(cells)

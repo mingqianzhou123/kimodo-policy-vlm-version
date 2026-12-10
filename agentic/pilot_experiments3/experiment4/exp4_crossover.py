@@ -46,11 +46,16 @@ Q_APPROACH = [('approach', None), ('approach', None), ('approach', 'close_sent')
 #            close (both hands)  squeeze           lift              tuck               back
 Q_GRIP = [('grip', None), ('hands', None), ('hands', None), ('stance', None), ('stance', None)]
 REFERENCE_KINDS = {'P': ('stance', 'approach'), 'Q': ('stance', 'hands', 'grip'),
-                   'Q2': ('stance', 'hands', 'grip', 'regrasp')}
+                   'Q2': ('stance', 'hands', 'grip', 'regrasp', 'reset')}
 # Q2 (added after Q's two development episodes, README "附加格 Q2"): at the model's first close (not executed) the
 # reference does its whole grasp again from the start, for the box where it is now: the walk to its grasp stance (no
 # walk when already within its tolerance), its approach (via, over, pre; kind 'regrasp'), close, squeeze, lift, tuck;
 # then as step 2. Nothing of the model's hand pose is kept.
+# Q2 second version (总控, after Q2's development episode 90000 of the first version, f1a3fb4, where the planner refused
+# every walk because it could not hold the arm pose the model had left): before that, one reference hand_pose puts both
+# wrists back where they were, relative to the pelvis and heading, at the episode's first observation (position, palm,
+# fingers). Refused: the reference stops (the ladder's rule), no retry, no other pose.
+RESET_S = 1.5                  # duration of that hand_pose
 
 NOTES = {
     'P': ('In this run part of the work is done for you. Walking, turning, pelvis height and torso lean are not yours, '
@@ -93,6 +98,8 @@ class CrossoverCommander(LadderCommander):
         self.close_sent = False        # Q: the model has sent its first closing hand command
         self.handover = None           # the moment the hands changed owner (README: readouts at the hand-over)
         self.rewalk = None             # Q2: None before the close; then the number of walk / turn commands of the re-walk
+        self.start_arms = None         # Q2: both wrists at the first observation, in the body frame (pelvis, heading)
+        self.reset_sent = None         # Q2: the world-frame targets of the reset hand_pose while its outcome is pending
 
     # ---- the reference's queue, tagged ----------------------------------------------------------
     def refill(self, observation):
@@ -155,6 +162,35 @@ class CrossoverCommander(LadderCommander):
         self.rewalk, self.rewalk_from = 0, list(observation['robot']['pelvis'][:2])
         self.log('re-walk', time=observation.get('time_s'))
 
+    def body_frame(self, observation):
+        r = observation['robot']
+        yaw = np.radians(r['heading_deg'])
+        rz = np.array([[np.cos(yaw), -np.sin(yaw), 0.], [np.sin(yaw), np.cos(yaw), 0.], [0., 0., 1.]])
+        return np.asarray(r['pelvis'], float), rz
+
+    def remember_start_arms(self, observation):
+        pelvis, rz = self.body_frame(observation)
+        wrists = observation['robot']['wrists']
+        self.start_arms = {s: {'position': rz.T@(np.asarray(wrists[s]['position'], float)-pelvis),
+                               'palm': rz.T@np.asarray(wrists[s]['palm'], float),
+                               'fingers': rz.T@np.asarray(wrists[s]['fingers'], float)} for s in ('left', 'right')}
+
+    def reset_arms(self, observation):
+        """Q2 (second version): both wrists back to their start-of-episode pose relative to the body, now."""
+        pelvis, rz = self.body_frame(observation)
+        hands = {s: {'position': (pelvis+rz@a['position']).tolist(), 'palm': (rz@a['palm']).tolist(),
+                     'fingers': (rz@a['fingers']).tolist()} for s, a in self.start_arms.items()}
+        self.reset_sent = {s: h['position'] for s, h in hands.items()}
+        return {'type': 'hand_pose', 'hands': hands, 'duration_s': RESET_S}
+
+    def reset_outcome(self, observation, last):
+        refused = last.get('status') == 'planner_refused'
+        wrists = observation['robot']['wrists']
+        off = {s: float(np.linalg.norm(np.subtract(wrists[s]['position'], self.reset_sent[s]))) for s in ('left', 'right')}
+        self.log('reset refused' if refused else 'reset done', status=last.get('status'), error=last.get('error'),
+                 wrist_off_m=off, time=observation.get('time_s'))
+        self.reset_sent = None
+
     def reference_owns(self, kind):
         return kind in REFERENCE_KINDS[self.cell]
 
@@ -199,7 +235,11 @@ class CrossoverCommander(LadderCommander):
     def next(self, observation, image=None, error=None):
         if self.rest_z is None:
             self.rest_z = obj(observation, 'box')['position'][2]
+        if self.start_arms is None:
+            self.remember_start_arms(observation)
         last = observation.get('last_command') or {}
+        if self.reset_sent is not None and self.last_source == 'reference':
+            self.reset_outcome(observation, last)
         if (self.last_source == 'reference' and last.get('status') == 'planner_refused'
                 and last.get('command', {}).get('type') == 'hand_pose'):
             self.stopped, self.queue = True, []
@@ -211,6 +251,8 @@ class CrossoverCommander(LadderCommander):
             if cond == 'close_sent' and not self.stopped:
                 if self.cell == 'Q2':
                     self.restance(observation)
+                    self.queue = [('reset', None, self.reset_arms)]
+                    self.log('reference plan', stage='reset', items=['reset'], time=observation.get('time_s'))
                 else:
                     self.regrip(observation)
         while self.segment is None:

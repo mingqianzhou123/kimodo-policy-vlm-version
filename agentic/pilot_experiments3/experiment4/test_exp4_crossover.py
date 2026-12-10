@@ -2,6 +2,7 @@
 
     python -m pytest agentic/pilot_experiments3/experiment4/test_exp4_crossover.py
 """
+import copy
 import json
 import sys
 from pathlib import Path
@@ -262,13 +263,71 @@ def test_wrists_vs_box_in_the_robots_frame():
 
 
 # ---- cell Q2 (added after Q's development episodes) ---------------------------------------------
+def body(obs, point, direction=False):
+    r = obs['robot']
+    yaw = np.radians(r['heading_deg'])
+    rz = np.array([[np.cos(yaw), -np.sin(yaw), 0.], [np.sin(yaw), np.cos(yaw), 0.], [0., 0., 1.]])
+    return rz.T@(np.asarray(point, float)-(0. if direction else np.asarray(r['pelvis'], float)))
+
+
+def test_q2_first_puts_both_wrists_back_where_they_started_relative_to_the_body():
+    world = L.World()
+    start = copy.deepcopy(world.obs)
+    c = cell('Q2', L.Model(QRule(world, knock=np.array([.2, .15, 0.]))))
+    seen, decide = [], c.next
+    c.next = lambda observation, image=None, error=None: seen.append(observation) or decide(observation, image, error)
+    records = L.run(c, world)
+    trigger = next(i for i, r in enumerate(records) if r.get('not_executed') == REASONS['close'])
+    reset, at = records[trigger+1], seen[trigger+1]
+    assert reset['ladder']['source'] == 'reference' and reset['ladder']['item'] == 'reset' and reset['budget_exempt']
+    assert np.linalg.norm(np.subtract(at['robot']['pelvis'], start['robot']['pelvis'])) > .05   # walked since the start
+    for s in ('left', 'right'):
+        h, w = reset['command']['hands'][s], start['robot']['wrists'][s]
+        assert np.allclose(body(at, h['position']), body(start, w['position']), atol=1e-6)
+        assert np.allclose(body(at, h['palm'], True), body(start, w['palm'], True), atol=1e-3)   # validate() normalizes
+        assert np.allclose(body(at, h['fingers'], True), body(start, w['fingers'], True), atol=1e-3)
+    done = next(e for e in c.events if e['event'] == 'reset done')
+    assert done['status'] == 'completed' and max(done['wrist_off_m'].values()) == pytest.approx(0., abs=1e-9)
+    events = [e['event'] for e in c.events]
+    assert events.index('re-walk') < events.index('reset done') < events.index('re-walk done')
+
+
+def test_q2_refused_reset_stops_the_reference_without_retrying():
+    world = L.World()
+    c = cell('Q2', L.Model(QRule(world, knock=np.array([.2, .15, 0.]))))
+    records, error = [], None
+    for _ in range(300):        # L.run, except that the planner refuses the reset
+        record = c.next(copy.deepcopy(world.obs), None, error)
+        records.append(record)
+        command, error = record['command'], None
+        if record['error'] is not None:
+            error = record['error']
+            continue
+        if command['type'] == 'done':
+            break
+        if record.get('not_executed') or record['ladder'].get('item') == 'reset':
+            why = record.get('not_executed') or 'HAND_POSE_UNREACHABLE'
+            world.obs['last_command'] = {'command': command, 'status': 'planner_refused', 'error': why}
+            error = f'not executed: {why}'
+            continue
+        world.apply(command)
+        world.obs['last_command'] = {'command': command, 'status': 'completed'}
+    trigger = next(i for i, r in enumerate(records) if r.get('not_executed') == REASONS['close'])
+    assert records[trigger+1]['ladder']['item'] == 'reset'
+    assert all(r['ladder']['source'] == 'model' for r in records[trigger+2:])
+    events = [e['event'] for e in c.events]
+    assert 'reset refused' in events and 'reference stopped: hand_pose refused by the planner' in events
+    assert 're-walk done' not in events and c.stopped
+
+
 def test_q2_without_a_push_redoes_the_whole_grasp_without_walking():
     _, plain_records = plain_reference()
     world = L.World()
     c = cell('Q2', L.Model(QRule(world)))
     records = L.run(c, world)
     trigger = next(i for i, r in enumerate(records) if r.get('not_executed') == REASONS['close'])
-    after = [r['command'] for r in records[trigger+1:trigger+9]]
+    assert records[trigger+1]['ladder']['item'] == 'reset'
+    after = [r['command'] for r in records[trigger+2:trigger+10]]
     assert [x['type'] for x in after] == ['hand_pose']*3+['hand', 'hand_pose', 'hand_pose', 'hand_pose', 'walk']
     own = [r['command'] for r in plain_records if r['command']['type'] in ('hand_pose', 'hand')][:7]
     assert [x for x in after[:7] if x['type'] == 'hand'] == [x for x in own if x['type'] == 'hand']
@@ -285,6 +344,8 @@ def test_q2_walks_again_for_a_pushed_box_then_grasps_it_from_its_approach():
     c = cell('Q2', L.Model(QRule(world, knock=knock)))
     records = L.run(c, world)
     trigger = next(i for i, r in enumerate(records) if r.get('not_executed') == REASONS['close'])
+    assert records[trigger+1]['ladder']['item'] == 'reset'
+    trigger += 1
     after = [(r['ladder']['source'], r['command']['type']) for r in records[trigger+1:]]
     walks = next(i for i, (_, t) in enumerate(after) if t == 'hand_pose')
     assert walks >= 1 and all(s == 'reference' and t in ('walk', 'turn') for s, t in after[:walks])
