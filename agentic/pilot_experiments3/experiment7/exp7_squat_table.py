@@ -63,8 +63,9 @@ def cells(run):
     order = sorted(starts)
     if not order:
         return []
-    start_x = starts[order[0]]['measured']['root'][0]
-    feet0 = next((s['feet_pos'] for s in steps if s.get('feet_pos')), None)
+    first_height = next((starts[i] for i in order if starts[i]['type'] == 'pelvis_height'), starts[order[0]])
+    start_x = first_height['measured']['root'][0]   # after the probe's stance-collecting walk
+    feet0 = next((s['feet_pos'] for s in steps if s.get('feet_pos') and s['time'] >= first_height['time']), None)
 
     def window(t0, t1):
         return [s for s in steps if t0 <= s['time'] < (t1 if t1 is not None else float('inf'))]
@@ -145,7 +146,8 @@ def close(row, steps, t1, start_x, feet0):
     out['lowest_box_z_arrived'] = min(arrived) if arrived else None
     out['first_not_arrived'] = None if failed is None else {
         'box_z': failed['box_z'], 'why': 'planner_refused' if failed['status'] == 'planner_refused' else 'not arrived',
-        'wrist_off': failed.get('wrist_off'), 'error': (failed.get('error') or '')[:200]}
+        'wrist_off': failed.get('wrist_off'), 'error': (failed.get('error') or '')[:200],
+        'reason': refusal_reason(failed.get('error'))}
     out['lean_retries'] = sorted({r['lean_retry_deg'] for r in row['reaches'] if r.get('lean_retry_deg') is not None})
     zs = [min(r['wrist_z'].values()) for r in row['reaches'] if r.get('wrist_z')]
     out['lowest_wrist_z'] = min(zs) if zs else None
@@ -172,6 +174,16 @@ def close(row, steps, t1, start_x, feet0):
     return out
 
 
+REASONS = {'HAND_REACH_LIMIT': '够不着（掌心离肩超过臂长）', 'HAND_POSE_UNREACHABLE': '姿态解不出'}
+
+
+def refusal_reason(error):
+    """HITCH's reason code in a refusal message (e.g. HAND_REACH_LIMIT), or None."""
+    import re
+    m = re.search(r'"reason": "(\w+)"', error or '')
+    return m.group(1) if m else None
+
+
 def table(rows):
     head = ('| 骨盆指令 m | 参考终态 / 格内实测均值 m | 实测 − 指令 cm | 前倾指令 ° | 实测躯干俯仰 ° | 箱子在脚前 m | 手够到的最低箱子中心 m '
             '| 第一次不行 | 手腕实测最低 m | 骨盆在格内漂移 cm | 骨盆后移 cm | 脚离开局位置最大 cm（迈步） | 最大倾角 ° | 摔倒 | 其他部位接触 |')
@@ -179,7 +191,7 @@ def table(rows):
     for r in rows:
         h = r['height']
         fail = r['first_not_arrived']
-        why = '—' if fail is None else (f"{fail['box_z']:.3f}：规划器拒收" if fail['why'] == 'planner_refused' else
+        why = '—' if fail is None else (f"{fail['box_z']:.3f}：规划器拒收，{REASONS.get(fail.get('reason'), fail.get('reason') or '原因没记')}" if fail['why'] == 'planner_refused' else
                                          f"{fail['box_z']:.3f}：差 {max(d for d, _ in fail['wrist_off'].values())*100:.1f} cm / "
                                          f"{max(a for _, a in fail['wrist_off'].values()):.0f}°" if fail.get('wrist_off') else f"{fail['box_z']}：没量到")
         pitch = [x['torso_pitch_deg'] for x in r['reaches'] if x.get('torso_pitch_deg') is not None]

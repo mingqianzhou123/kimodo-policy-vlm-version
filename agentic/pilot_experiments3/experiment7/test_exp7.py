@@ -115,7 +115,8 @@ def test_probe_ladder_and_table(tmp_path):
     probe = scripted.SquatProbe(height_m=.50)
     body.play(probe)
     kinds = [c['type'] for c in body.commands if c['kind'] == 'start']
-    assert kinds[0] == 'pelvis_height' and kinds[-1] == 'pelvis_height' and kinds.count('torso_pitch') == 4   # 15, 30, 45, back to 0
+    assert kinds[:2] == ['walk', 'pelvis_height'] and kinds[-1] == 'pelvis_height' and kinds.count('torso_pitch') == 4   # 15, 30, 45, back to 0
+    assert body.commands[0]['command'] == {'type': 'walk', 'forward_m': .05, 'left_m': 0.}   # collects the stance first
     body.write(tmp_path/'run')
     rows = table.cells(tmp_path/'run')
     assert [r['pitch_commanded'] for r in rows] == [0., 0., 15., 15., 30., 30., 45., 45.]
@@ -157,7 +158,7 @@ def test_table_reads_a_refused_first_rung(tmp_path):
     rows = table.cells(folder)
     assert len(rows) == 2 and all(r['first_not_arrived']['why'] == 'planner_refused' for r in rows)
     assert all(r['first_not_arrived']['box_z'] == pytest.approx(.555) for r in rows)
-    assert '0.555：规划器拒收' in table.table(rows)
+    assert '0.555：规划器拒收，原因没记' in table.table(rows)
 
 
 def test_probe_needs_the_start_facing_x():

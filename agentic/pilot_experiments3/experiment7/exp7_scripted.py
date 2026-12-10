@@ -48,12 +48,15 @@ class SquatProbe:
     followed by a 0.6 s hold. A ladder stops at the first reach the planner refuses or that leaves a wrist more than
     ``arrival_m`` / ``arrival_deg`` off (the frozen judge's link-3 thresholds). After every ladder the hands go back to
     a rest pose near the pelvis (``REST_*``; the planner keeps the last hand targets through a torso_pitch, so a lean
-    change with the hands still out is refused). At the end: lean 0, pelvis ``stand_m``, done."""
+    change with the hands still out is refused). At the end: lean 0, pelvis ``stand_m``, done. It starts with a
+    ``collect_m`` walk forward: HITCH refuses a height change of more than 10 cm unless the feet stand flat, parallel
+    and side by side (``STANCE_REQUIRED``), and Arena's start stance is staggered; a walk ends with them collected.
+    "Where the pelvis stood at the start" is after that walk."""
 
     def __init__(self, task=None, height_m=.60, pitches_deg=(0, 15, 30, 45), box_z_m=PROBE_BOX_Z, ahead_m=PROBE_AHEAD,
-                 arrival_m=.05, arrival_deg=20., stand_m=.76):
+                 arrival_m=.05, arrival_deg=20., stand_m=.76, collect_m=.05):
         self.height_m, self.pitches = float(height_m), [float(p) for p in pitches_deg]
-        self.box_z = [float(z) for z in box_z_m]
+        self.box_z, self.collect_m = [float(z) for z in box_z_m], float(collect_m)
         self.ahead = [float(d) for d in (ahead_m if isinstance(ahead_m, (list, tuple)) else [ahead_m])]
         self.arrival_m, self.arrival_deg, self.stand_m = float(arrival_m), float(arrival_deg), float(stand_m)
         self.grasp = json.loads(GRASP_CONFIG.read_text())['policy']
@@ -123,7 +126,10 @@ class SquatProbe:
             r = observation['robot']
             if abs(((r['heading_deg']+180.) % 360.)-180.) > 5.:
                 raise ValueError(f'SquatProbe expects the P&PBox start facing +x, got {r["heading_deg"]:.1f} deg')
-            self.feet = [float(v) for v in r['pelvis'][:2]]
+            self.stage = 'collect'
+            return {'type': 'walk', 'forward_m': self.collect_m, 'left_m': 0.}
+        if self.stage == 'collect':
+            self.feet = [float(v) for v in observation['robot']['pelvis'][:2]]
             self.stage = 'lower'
             return {'type': 'pelvis_height', 'height_m': self.height_m}
         if self.stage == 'lower':
