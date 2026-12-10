@@ -232,5 +232,33 @@ def test_walk_split():
     e['commands'][6]['end'] = {'time': 8.6, 'status': 'planner_refused'}
     w = f.walk_split(e, T, 3.)
     assert w == {'commands': 7, 'walk': 4, 'turn': 1, 'refused': 1, 'before': 1, 'holding': 2, 'after': 1,
-                 'holding_walk': 1, 'holding_turn': 1}
+                 'holding_walk': 1, 'holding_turn': 1, 'refused_before': 0, 'refused_holding': 0, 'refused_after': 1}
     assert f.walk_split(e, T, None)['before'] == 4
+
+
+def _pose(i, t0, t1, target_x, now_x, root=(0., 0., .78)):
+    c, call = command(i, 'hand_pose', t0, t1, 'model')
+    c['target'] = {'wrists': {k: {'position': [target_x, y, 1.]} for k, y in (('left', .15), ('right', -.15))}}
+    c['measured'] = {'root': list(root), 'wrists': {k: {'position': [now_x, y, 1.]} for k, y in (('left', .15), ('right', -.15))}}
+    return c, call
+
+
+def test_tucked_needs_five_cm_closer_before_the_first_walk():
+    cmds = [_pose(0, 3.5, 4., .40, .42), _pose(1, 4.1, 5., .30, .40), command(2, 'walk', 5.1, 6., 'model')]
+    e = episode([(0., 1., {})], cmds)
+    assert f.tucked(e, 3.) is True
+    e = episode([(0., 1., {})], [_pose(0, 3.5, 4., .40, .42), command(1, 'walk', 4.1, 5., 'model'), _pose(2, 5.1, 6., .30, .40)])
+    assert f.tucked(e, 3.) is False             # the tuck comes after the first walk
+    assert f.tucked(e, None) is None
+    e = episode([(0., 1., {})], [_pose(0, 2., 2.5, .30, .40)])
+    assert f.tucked(e, 3.) is False             # before the lift
+
+
+def test_stance_required_counts_end_records(tmp_path):
+    import json
+    (tmp_path/'loop').mkdir()
+    lines = [{'kind': 'start', 'index': 0, 'note': 'STANCE_REQUIRED'},
+             {'kind': 'end', 'index': 0, 'status': 'planner_refused', 'error': 'HITCH refused: STANCE_REQUIRED: crouch'},
+             {'kind': 'end', 'index': 1, 'status': 'completed'}]
+    (tmp_path/'loop'/'commands.jsonl').write_text('\n'.join(json.dumps(x) for x in lines)+'\n')
+    assert f.stance_required(tmp_path) == 1

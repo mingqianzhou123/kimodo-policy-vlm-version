@@ -391,22 +391,68 @@ def walk_split(episode, t, t_lift):
     steps = episode['steps']
     rest, lifted_m = rest_z(episode), value(t, 'lifted_height_m')
     out = {'commands': len(episode['commands']), 'walk': 0, 'turn': 0, 'refused': 0,
-           'before': 0, 'holding': 0, 'after': 0, 'holding_walk': 0, 'holding_turn': 0}
+           'before': 0, 'holding': 0, 'after': 0, 'holding_walk': 0, 'holding_turn': 0,
+           'refused_before': 0, 'refused_holding': 0, 'refused_after': 0}
+
+    def state_at(c):
+        if t_lift is None or c['time'] < t_lift-1e-9:
+            return 'before'
+        return 'holding' if holding(step_at(steps, c['time']), rest, lifted_m) else 'after'
     for c in episode['commands']:
         if c['type'] not in ('walk', 'turn'):
             continue
         out[c['type']] += 1
         if refused(c):
             out['refused'] += 1
+            out['refused_'+state_at(c)] += 1
             continue
-        if t_lift is None or c['time'] < t_lift-1e-9:
-            out['before'] += 1
-        elif holding(step_at(steps, c['time']), rest, lifted_m):
-            out['holding'] += 1
+        state = state_at(c)
+        out[state] += 1
+        if state == 'holding':
             out['holding_'+c['type']] += 1
-        else:
-            out['after'] += 1
     return out
+
+
+TUCK_M = .05        # README, program C extras: target wrist midpoint at least this much closer to the pelvis
+
+
+def _horizontal(a, b):
+    return float(np.hypot(a[0]-b[0], a[1]-b[1]))
+
+
+def tucked(episode, t_lift):
+    """README (program C extras): an executed hand_pose (anyone's) after the lift and before the first executed walk
+    or turn after the lift whose target wrist midpoint is >= 5 cm closer (horizontally) to the pelvis than the
+    measured wrist midpoint at its start. None if never lifted."""
+    if t_lift is None:
+        return None
+    cmds = [c for c in episode['commands'] if c['time'] >= t_lift-1e-9 and not refused(c)]
+    stop = next((c['time'] for c in cmds if c['type'] in ('walk', 'turn')), None)
+    for c in cmds:
+        if stop is not None and c['time'] >= stop-1e-9:
+            break
+        if c['type'] != 'hand_pose':
+            continue
+        target = [w['position'] for w in ((c.get('target') or {}).get('wrists') or {}).values()]
+        m = c.get('measured') or {}
+        now = [w['position'] for w in (m.get('wrists') or {}).values()]
+        root = m.get('root')
+        if not (target and now and root):
+            continue
+        if _horizontal(np.mean(now, axis=0), root)-_horizontal(np.mean(target, axis=0), root) >= TUCK_M-1e-9:
+            return True
+    return False
+
+
+def stance_required(run):
+    """README (program C extras, item 3): commands whose end record mentions STANCE_REQUIRED."""
+    path = Path(run)/'loop'/'commands.jsonl'
+    n = 0
+    for line in path.read_text().splitlines():
+        if line.strip():
+            c = json.loads(line)
+            n += c.get('kind') != 'start' and 'STANCE_REQUIRED' in json.dumps(c)
+    return n
 
 
 # ---- one run, one cell --------------------------------------------------------------------------
@@ -442,6 +488,15 @@ def episode_row(run, t, tools):
     row['grip_figures'] = drop_timing(episode, t, {}) if not row.get('drop') else None
     row['hold_end'] = hold_end(cut_at(episode, done) if done is not None else episode, t, f['t_lift'])
     row['walks'] = walk_split(episode, t, f['t_lift'])
+    row['tuck'] = tucked(episode, f['t_lift'])
+    row['stance_required'] = stance_required(run)
+    row['arena_any'] = any(s.get('arena_success') for s in episode['steps'])
+    row['arena_first'] = next((s['time'] for s in episode['steps'] if s.get('arena_success')), None)
+    for key, v in (('cut', cut), ('tail', full)):
+        fc = v.get('failed_check') or {}
+        row['frozen'][key].update(reason=v.get('reason'), check=fc.get('check'),
+                                  check_value=json.dumps(fc.get('value'), default=str, ensure_ascii=False)[:300]
+                                  if fc else None, openings=v.get('openings'), judge_arena=v.get('arena_success'))
     return row
 
 
@@ -578,12 +633,71 @@ def walk_table(cells):
     return out+['']
 
 
+def old_problems(rows):
+    """README (program C extras, item 1) for one group of episodes."""
+    lifted = [r for r in rows if r['t_lift'] is not None]
+    grips = [(r.get('drop') or r.get('grip_figures') or {}) for r in lifted]
+    med = lambda xs: float(np.median(xs)) if xs else None
+    g = [x['grip'] for x in grips if x.get('grip')]
+    al = [x['at_lift'] for x in grips if x.get('at_lift')]
+    early = [r for r in lifted if r['hold_end'] and not r['hold_end']['held_to_end'] and r['hold_end']['after_lift_s'] < HOLD_S]
+    refused_hold = [r for r in rows if r['walks']['refused_holding']]
+    stuck = [r for r in rows if r['stages']['held_2s'] and r['walks']['refused_holding']]
+    return {'n': len(rows), 'lifted': len(lifted), 'gap': med([x['gap_m'] for x in g]),
+            'grip_l': med([x['left_n'] for x in g]), 'grip_r': med([x['right_n'] for x in g]),
+            'lift_l': med([x['left_n'] for x in al]), 'lift_r': med([x['right_n'] for x in al]),
+            'tuck': sum(1 for r in lifted if r['tuck']), 'early': len(early),
+            'refused_holding': sum(r['walks']['refused_holding'] for r in rows), 'refused_holding_eps': len(refused_hold),
+            'stuck': len(stuck), 'stuck_never': sum(1 for r in stuck if not r['walks']['holding'])}
+
+
+def old_problems_table(cells, name, others):
+    groups = {f'{name} 成功': [r for r in cells[name].values() if r['frozen']['cut']['success']],
+              f'{name} 失败': [r for r in cells[name].values() if not r['frozen']['cut']['success']]}
+    groups.update({o: list(cells[o].values()) for o in others})
+    out = ['| 组 | 回合 | 抬起过 | 夹紧时：间距 m / 左 N / 右 N | 抬起那一刻：左 N / 右 N | 抬起后往身体收 | 老问题一：抬起后 2 s 内滑出 '
+           '| 拿着时被拒的走、转（条 / 回合） | 老问题二：拿住 2 s 但走被拒（其中一直没走成） |', '|---|---|---|---|---|---|---|---|---|']
+    for k, rows in groups.items():
+        o = old_problems(rows)
+        out.append(f"| {k} | {o['n']} | {o['lifted']} | {fmt(o['gap'], 3)} / {fmt(o['grip_l'], 1)} / {fmt(o['grip_r'], 1)} "
+                   f"| {fmt(o['lift_l'], 1)} / {fmt(o['lift_r'], 1)} | {o['tuck']} | {o['early']} "
+                   f"| {o['refused_holding']} / {o['refused_holding_eps']} | {o['stuck']}（{o['stuck_never']}） |")
+    return out+['']
+
+
+def arena_gap_table(cells, name):
+    out = ['| 回合 | 截断：环 / 阶段 / 没过的检查 | 带空跑：环 / 阶段 / 没过的检查 | 6 层板上 / 7 两手离开 / 8 放稳 / 9 说完成 '
+           '| Arena 第一次判成 − 最后一次张手 | 宣布完成 − 最后一次张手 | 张手各次（时刻 s，放稳没有） |', '|---|---|---|---|---|---|---|']
+    yn = {True: '过', False: '没过', None: '观察不够'}
+    for k, r in cells[name].items():
+        if not r['arena_any'] or r['frozen']['cut']['success']:
+            continue
+        c, tl = r['frozen']['cut'], r['frozen']['tail']
+        st = r['stages']
+        last = r['openings'][-1]['time'] if r['openings'] else None
+        rel = lambda x: '—' if x is None or last is None else f'{x-last:+.2f} s'
+        out.append(f"| {k} | {c['link']} / {c['phase']} / {c['check'] or c['reason']} | {tl['link']} / {tl['phase']} / "
+                   f"{tl['check'] or tl['reason']} | {' / '.join(yn[st[x]] for x in ('on_board', 'hands_off', 'settled', 'said_done'))} "
+                   f"| {rel(r.get('arena_first'))} | {rel(r['done_time'])} "
+                   f"| {'、'.join(f'{o['time']:.2f}（{yn[o['kept']]}）' for o in r['openings']) or '—'} |")
+    return out+['']
+
+
+def stance_table(cells):
+    out = ['| 格 | 含 STANCE_REQUIRED 的指令 | 涉及回合 |', '|---|---|---|']
+    for name, rows in cells.items():
+        n = [r['stance_required'] for r in rows.values()]
+        out.append(f'| {name} | {sum(n)} | {sum(1 for x in n if x)} |')
+    return out+['']
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'FOLDER'), required=True)
     p.add_argument('--drops', action='append', default=[])
     p.add_argument('--compare')
     p.add_argument('--extras', action='append', default=[], help='README program B extras for this cell')
+    p.add_argument('--c-extras', nargs='+', metavar='NAME', help='README program C extras: the cell, then the cells to compare')
     p.add_argument('--out', type=Path)
     a = p.parse_args()
     t, tools = thresholds(), {}
@@ -596,6 +710,11 @@ def main():
         text += [f'### “拿着”结束的时刻：{name}', ''] + hold_end_table(cells, name)
     if a.extras:
         text += ['### 走、转指令按箱子在哪分', ''] + walk_table(cells)
+    if a.c_extras:
+        name, *others = a.c_extras
+        text += [f'### 成功 / 失败对照两类老问题：{name}', ''] + old_problems_table(cells, name, others)
+        text += [f'### Arena 判成、冻结判定没判成：{name}', ''] + arena_gap_table(cells, name)
+        text += ['### STANCE_REQUIRED', ''] + stance_table(cells)
     text += ['### 每回合停在哪一关', ''] + episode_table(cells)
     print('\n'.join(text))
     if a.out:
