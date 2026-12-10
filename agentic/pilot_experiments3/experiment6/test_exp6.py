@@ -28,7 +28,7 @@ def quat_yaw(deg):
 
 def observation(pelvis=(-3.7, -2.2), heading=0., hammer=(-2.9, -3.08, .7605), hammer_yaw=-90., wrist=None, last=None):
     objects = [{'name': 'hammer', 'kind': 'object', 'position': list(hammer), 'link_position': list(hammer),
-                'quat_wxyz': quat_yaw(hammer_yaw), 'yaw_deg': hammer_yaw},
+                'quat_wxyz': quat_yaw(hammer_yaw), 'yaw_deg': hammer_yaw, 'size': [.128, .322, .026]},
                region('hammer_table', [-3.80, -3.69, 0.], [-1.33, -2.93, .7455]),
                region('basket_table', [-3.80, -.60, 0.], [-1.33, .20, .745]),
                region('basket', [-3.10, -.35, .745], [-2.50, .05, .915]),
@@ -152,6 +152,23 @@ def test_carry_turns_in_steps_then_stands_the_hammer_over_the_basket():
     # the wrist moves by the hammer's offset to (basket centre, rim + 0.06)
     assert np.allclose(np.asarray(place['hands']['right']['position'])-[-2.8, -.40, 1.], [0., -.15+.44, .915+.06-.96])
     assert script.next(obs) == {'type': 'hand', 'right': 'open'}
+    rest = [script.next(obs) for _ in range(12)]
+    assert rest[0]['type'] == 'hand_pose'                                            # hand off
+    assert rest[1:11] == [{'type': 'hand', 'right': 'open'}]*10                      # 6 s standing after release
+    assert rest[11]['type'] == 'walk' and script.next(obs) is None
+
+
+def test_hammer_raised_clear_of_the_basket_before_carrying():
+    script = DeskScript()
+    # lying flat (size z 0.026): lowest point 0.013 below its centre; basket top 0.915 + 0.05 clearance
+    low = observation(pelvis=(-2.9, -2.4), heading=-90., hammer=(-2.9, -2.75, .96), wrist=[-2.9, -2.7, 1.])
+    up = script.raise_for_carry(low)
+    assert up['hands']['right']['position'][2] == pytest.approx(1.+.915+.05-(.96-.013))
+    high = observation(pelvis=(-2.9, -2.4), heading=-90., hammer=(-2.9, -2.75, 1.05), wrist=[-2.9, -2.7, 1.1])
+    assert script.raise_for_carry(high) is None
+    # never more than carry_raise_max_m
+    floor = observation(pelvis=(-2.9, -2.4), heading=-90., hammer=(-2.9, -2.75, .5), wrist=[-2.9, -2.7, .6])
+    assert script.raise_for_carry(floor)['hands']['right']['position'][2] == pytest.approx(.9)
 
 
 def test_look_script_closes_and_opens_the_right_hand():
