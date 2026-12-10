@@ -78,6 +78,26 @@
     }
    },
    "_about": "door_ref with the fists tucked in front of the chest (hands closed, so the arms are held while walking) and shorter walks on a line 0.65 m from the hinge: the right fist pushes the leaf near its free edge. Development variant (dev seeds only)."
+  },
+  "door_ref_tuck2": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.7,
+    "max_walks": 4,
+    "forward_m": 0.38,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    }
+   },
+   "_about": "door_ref_tuck with the stance 4 cm closer to the lever (the hold after the press was refused as out of reach in r2), no separate lift (hands go from the lever to the chest) and 0.7 m walks (r2 succeeded at 35.6 s of 36). Development variant (dev seeds only)."
   }
  }
 }

@@ -114,7 +114,7 @@ def test_door_script_tuck_validates():
         out.append(validate(c, None, obs['robot']['pelvis'])['type'])
         if c['type'] == 'walk':
             obs['robot']['pelvis'] = [obs['robot']['pelvis'][0]-c['left_m'], obs['robot']['pelvis'][1]+c['forward_m'], .78]
-    assert out[:7] == ['walk']+['hand_pose']*4+['hand_pose', 'hand'] and set(out[7:]) == {'walk'}
+    assert out[:6] == ['walk']+['hand_pose']*3+['hand_pose', 'hand'] and set(out[6:]) == {'walk'}
     assert abs(obs['robot']['pelvis'][0]-(-2.502+0.65)) < 1e-6 and obs['robot']['pelvis'][1] > 2.04+0.7
 
 

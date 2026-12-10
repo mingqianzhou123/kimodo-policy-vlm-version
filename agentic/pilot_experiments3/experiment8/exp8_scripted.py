@@ -131,7 +131,8 @@ class DoorScript(ProbeScript):
                 self.retried = True
                 return {'type': 'hand_pose', 'hands': pose(wrist, self.o['retry_z']), 'duration_s': 1.5}
             self.stage = 'lift'
-            return {'type': 'hand_pose', 'hands': pose(wrist-0.15*through, top+0.10), 'duration_s': 1.0}
+            if not self.o['tuck']:   # with tuck the hands go straight from the lever to the chest
+                return {'type': 'hand_pose', 'hands': pose(wrist-0.15*through, top+0.10), 'duration_s': 1.0}
         if self.stage == 'lift':
             self.stage = 'through'
             tuck = self.o['tuck']
