@@ -1,0 +1,511 @@
+"""Pilot batch 3, experiment 2: the staged funnel, observation time by ending, and drop timing, from existing episode
+logs only (rules in experiment2/README.md, written before computing). No simulator, no model.
+
+    python agentic/pilot_experiments3/experiment2/exp2_funnel.py \\
+        --cell step1 <folder with exp5eval-...-g0r00 ...> --cell step2 <folder> \\
+        --drops step1 --compare step2 --out <json outside the repository>
+
+Each ``--cell NAME FOLDER``: every sub-folder of FOLDER that holds ``loop/`` and ends in ``-g<d>r<dd>`` is one
+episode. ``--drops NAME``: the drop-timing table for that cell's episodes that the frozen judge (cut at done) puts on
+link 5; ``--compare NAME``: the same layouts in that cell, for the grip comparison. The frozen judge
+(``kimodo_vla/agent/judge.py``) and experiment 5's readings (``exp5_analysis``) are called, never changed.
+"""
+import argparse
+from collections import Counter
+import json
+from pathlib import Path
+import re
+import sys
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+PILOTS2 = HERE.parents[1]/'pilot_experiments2'
+for _p in (HERE.parents[2], HERE.parents[1]/'scripts', PILOTS2/'experiment4', PILOTS2/'experiment5'):
+    if str(_p) not in sys.path:
+        sys.path.insert(0, str(_p))
+
+from kimodo_vla.agent.judge import kept_after, refused, value  # noqa: E402
+
+EPISODE = re.compile(r'-g(\d)r(\d\d)$')
+THRESHOLDS = PILOTS2/'experiment3'/'exp3_thresholds.json'
+STAGES = [('closed', '1 两手合上'), ('lifted', '2 抬起 5 cm'), ('held_2s', '3 拿住至少 2 s'),
+          ('held_at_carry', '4 参考开始搬运时还拿着'), ('reached', '5 带进放置区域'), ('on_board', '6 放到层板上'),
+          ('hands_off', '7 两手离开'), ('settled', '8 松手后 5 s 还在（物理上放稳）'), ('said_done', '9 模型正确说了完成')]
+MOVED_M = .01        # README section 0
+HOLD_S = 2.0         # funnel stage 3
+TABLE_M = .01        # drop timing: "back at table height"
+GRIP_WINDOW_S = .2
+SERIES_STEP_S = .1
+
+
+def thresholds():
+    return json.loads(THRESHOLDS.read_text())
+
+
+# ---- small readers ------------------------------------------------------------------------------
+def box(step):
+    return next((o for o in step.get('objects') or [] if o['name'] == 'box'), None)
+
+
+def rest_z(episode):
+    b = next((o for o in (episode.get('scene') or {}).get('objects') or [] if o['name'] == 'box'), None)
+    return (b or box(episode['steps'][0]))['position'][2]
+
+
+def closed(step):
+    return all((step.get('hands_closed') or [False, False])[:2])
+
+
+def opened(step):
+    return not any((step.get('hands_closed') or [True, True])[:2])
+
+
+def forces(step):
+    c = step.get('box_contact') or {}
+    return float(c.get('left_n', np.nan)), float(c.get('right_n', np.nan))
+
+
+def gap(step):
+    w = np.asarray(step['wrist_pos'], float)
+    return float(np.linalg.norm(w[0]-w[1]))
+
+
+def holding(step, rest, lifted_m):
+    """README: both hands closed and the box centre at least lifted_height_m above where it started."""
+    b = box(step)
+    return closed(step) and b is not None and b['position'][2]-rest >= lifted_m
+
+
+def sources(episode):
+    """Command index -> 'model' / 'reference' from the call that produced it (vlm.jsonl 'ladder'), else 'model'."""
+    calls = {v.get('call'): v for v in episode.get('vlm') or []}
+    out = {}
+    for c in episode['commands']:
+        ladder = (calls.get(c.get('source_call')) or {}).get('ladder') or {}
+        out[c['index']] = ladder.get('source') or ('reference' if c.get('budget_exempt') else 'model')
+    return out
+
+
+def end_time(c):
+    return (c.get('end') or {}).get('time', c['time'])
+
+
+def is_hand(c, what):
+    return c['type'] == 'hand' and what in (c['command'].get('left'), c['command'].get('right'))
+
+
+def step_at(steps, t):
+    times = np.array([s['time'] for s in steps])
+    return steps[min(int(np.searchsorted(times, t-1e-9)), len(steps)-1)]
+
+
+# ---- section 0: the first reach ----------------------------------------------------------------
+def first_reach_moved(episode):
+    """(moved metres, yaw change degrees) of the box between the start of the first executed hand_pose and the start
+    of the next command (or the reach's end); None without a reach."""
+    cmds = [c for c in episode['commands'] if not refused(c)]
+    k = next((i for i, c in enumerate(cmds) if c['type'] == 'hand_pose'), None)
+    if k is None:
+        return None
+    t0 = cmds[k]['time']
+    t1 = cmds[k+1]['time'] if k+1 < len(cmds) else end_time(cmds[k])
+    a, b = box(step_at(episode['steps'], t0)), box(step_at(episode['steps'], t1))
+    yaw = abs((b.get('yaw_deg', 0.)-a.get('yaw_deg', 0.)+180.) % 360.-180.)
+    return float(np.linalg.norm(np.subtract(b['position'], a['position']))), float(yaw)
+
+
+# ---- the funnel ---------------------------------------------------------------------------------
+def openings(episode):
+    """Hand openings after the first closing (released_and_kept's list), times only."""
+    cmds = [c for c in episode['commands'] if not refused(c)]
+    first = next((c['time'] for c in cmds if is_hand(c, 'close')), None)
+    return [] if first is None else [c['time'] for c in cmds if is_hand(c, 'open') and c['time'] > first]
+
+
+def funnel(episode, t, done_time=None, end_reason=None):
+    """Per-stage True / False / None (None = observation time not enough, stages 8-9 only), cumulative; plus the
+    moments used."""
+    from exp5_analysis import staged
+    steps, cmds = episode['steps'], episode['commands']
+    rest, lifted_m, off = rest_z(episode), value(t, 'lifted_height_m'), value(t, 'place_hands_off_n')
+    src = sources(episode)
+    hold = [holding(s, rest, lifted_m) for s in steps]
+    out = {'closed': any(closed(s) for s in steps)}
+    t_lift = next((s['time'] for s, h in zip(steps, hold) if h), None)
+    out['lifted'] = t_lift is not None
+    run_start, held2 = None, None
+    for s, h in zip(steps, hold):
+        run_start = (run_start if run_start is not None else s['time']) if h else None
+        if run_start is not None and s['time']-run_start >= HOLD_S-1e-9:
+            held2 = run_start
+            break
+    out['held_2s'] = held2 is not None
+    carrier = 'reference' if 'reference' in src.values() else None   # README: cells without a reference, anyone
+    carry = None if t_lift is None else next(
+        (c for c in cmds if (carrier is None or src[c['index']] == carrier) and c['type'] in ('walk', 'turn')
+         and c['time'] >= t_lift-1e-9 and not refused(c)), None)
+    out['held_at_carry'] = carry is not None and holding(step_at(steps, carry['time']), rest, lifted_m)
+    out['reached'] = staged(episode, lifted_m)[1]
+    t_board = next((s['time'] for s in steps if s.get('arena_success')), None)
+    out['on_board'] = t_board is not None
+    out['hands_off'] = t_board is not None and any(
+        s['time'] >= t_board and opened(s) and max(forces(s)) < off for s in steps)
+    kept = [(o, kept_after(steps, o, t)) for o in openings(episode)]
+    settled_at = next((o for o, k in kept if k), None)
+    out['settled'] = True if settled_at is not None else (None if any(k is None for _, k in kept) else False)
+    out['said_done'] = (None if out['settled'] is None else bool(
+        out['settled'] and end_reason == 'commander_done' and done_time is not None and done_time >= settled_at-1e-9))
+    passed, cum = True, {}
+    for key, _ in STAGES:
+        v = out[key]
+        if passed is None:
+            cum[key] = None
+        elif not passed:
+            cum[key] = False
+        else:
+            cum[key] = v
+        passed = cum[key]
+    return {'stages': out, 'cumulative': cum, 't_lift': t_lift, 'held_2s_from': held2,
+            'carry_start': carry['time'] if carry else None, 'settled_opening': settled_at,
+            'openings': [{'time': o, 'kept': k} for o, k in kept]}
+
+
+def observation_time(episode, t, done_time):
+    """Seconds of log after the last hand opening (after the first closing), in the cut log (to done) and the whole
+    log; None without an opening."""
+    o = openings(episode)
+    if not o:
+        return None
+    last, end = o[-1], episode['steps'][-1]['time']
+    cut_end = min(end, done_time) if done_time is not None else end
+    hold = value(t, 'place_hold_s')
+    return {'last_opening': last, 'cut_after_s': cut_end-last, 'full_after_s': end-last,
+            'cut_enough': cut_end-last >= hold, 'full_enough': end-last >= hold}
+
+
+def ending(summary):
+    """The loop's end_reason (kimodo_vla/agent/loop.py) in the README's three kinds; no summary = Arena ended first."""
+    reason = (summary or {}).get('end_reason')
+    if reason == 'commander_done':
+        return '模型宣布完成'
+    if reason in ('command_budget', 'commander_call_budget', 'refused_replies', 'time_budget'):
+        return '名额用完'
+    if summary is None or reason == 'arena_ended':
+        return 'Arena 结束'
+    return f'其他（{reason}）'
+
+
+# ---- drop timing --------------------------------------------------------------------------------
+# The reference's queue items by stage (exp4_ladder.GRASP_TAGS / PLACE_TAGS, exp3_scripted.TaskScript): names in order.
+QUEUE_NAMES = {'approach': ['走近'], 'carry': ['搬运行走'],
+               'grasp': ['靠近路径', '靠近路径', '靠近路径', '合手', '往里压', '抬起', '往身体收', '后退'],
+               'place': ['调高度（insert）', '调高度（insert check）', '走进货架', '放下', '松开', '张手', '撤手', '退开',
+                         '张手', '张手']}
+OWNED = {1: ('stance',), 2: ('stance', 'hands'), 3: ('stance', 'hands'), 4: ('stance', 'hands'), 5: ('stance', 'hands', 'hand')}
+
+
+def commander(episode):
+    """'程序' when the calls come from a written program (vlm.jsonl source 'program'), else '模型'."""
+    return '程序' if any(v.get('source') == 'program' for v in episode.get('vlm') or []) else '模型'
+
+
+def ladder_step(episode):
+    return next(((v.get('ladder') or {}).get('step') for v in episode.get('vlm') or [] if v.get('ladder')), None)
+
+
+def reference_names(episode):
+    """Reference command index -> which queue item it is, read from loop/ladder.jsonl's 'reference plan' events in
+    order (the ladder hands the reference's items out in queue order; items the step leaves to the model are skipped,
+    and the insert check is skipped when it returned nothing). Empty without ladder events."""
+    events, step = episode.get('ladder') or [], ladder_step(episode)
+    if not events or step not in OWNED:
+        return {}
+    items = []
+    for e in events:
+        if e.get('event') != 'reference plan':
+            continue
+        names = QUEUE_NAMES.get(e['stage'], [])
+        for i, kind in enumerate(e['items']):
+            name = names[i] if i < len(names) else names[-1] if names else e['stage']
+            if kind in OWNED[step]:
+                items.append(name)
+    src = sources(episode)
+    out, k = {}, 0
+    for c in episode['commands']:
+        if src[c['index']] != 'reference':
+            continue
+        if k < len(items) and items[k] == '调高度（insert check）' and c['type'] != 'hand_pose':
+            k += 1
+        if k < len(items):
+            name = items[k]
+            if name == '搬运行走' and c['type'] == 'hand_pose':
+                name = '搬运中放低到层板下（carry height）'
+            out[c['index']] = name
+        k += 1
+    return out
+
+
+def label(episode, c, t_lift=None):
+    """Who sent the command and which kind (README, drop timing; reference items from the ladder's queue log)."""
+    if c is None:
+        return '—'
+    src = sources(episode)[c['index']]
+    if src == 'model':
+        who = commander(episode)
+        if c['type'] == 'hand':
+            return f'{who}：合手' if is_hand(c, 'close') else f'{who}：张手'
+        if c['type'] == 'hand_pose':
+            target = [w['position'] for w in (c.get('target') or {}).get('wrists', {}).values()]
+            now = [w['position'] for w in ((c.get('measured') or {}).get('wrists') or {}).values()]
+            if target and now:
+                dz = float(np.mean([p[2] for p in target])-np.mean([p[2] for p in now]))
+                return f'{who}：伸手（抬起）' if dz > .01 else (f'{who}：伸手（放低）' if dz < -.01 else f'{who}：伸手（平移）')
+            return f'{who}：伸手'
+        name = {'walk': '走路', 'turn': '转身', 'pelvis_height': '骨盆高度', 'torso_pitch': '躯干前倾'}.get(c['type'], c['type'])
+        held = c['type'] in ('walk', 'turn') and t_lift is not None and c['time'] >= t_lift-1e-9
+        return f"{who}：{name}" + ('（拿着以后）' if held else '')
+    name = reference_names(episode).get(c['index'])
+    return f'参考：{name}' if name else f"参考：{c['type']}"
+
+
+def active(episode, t):
+    """(command, in a gap?) executing at t; between two commands the earlier one."""
+    if t is None:
+        return None, False
+    cmds = [c for c in episode['commands'] if c['time'] <= t+1e-9]
+    if not cmds:
+        return None, False
+    c = cmds[-1]
+    return c, t > end_time(c)+1e-9
+
+
+def window(steps, t0, t1):
+    return [s for s in steps if t0-1e-9 <= s['time'] <= t1+1e-9]
+
+
+def summary_at(steps, t0, t1):
+    w = window(steps, t0, t1) or [step_at(steps, t1)]
+    return {'gap_m': float(np.median([gap(s) for s in w])), 'left_n': float(np.median([forces(s)[0] for s in w])),
+            'right_n': float(np.median([forces(s)[1] for s in w]))}
+
+
+def grip_moment(episode, t_lift, rise_m=TABLE_M):
+    """README (as amended 2026-12-11): the last frame before t_lift at which the box is at most rise_m above its
+    height when the closing that preceded t_lift began."""
+    if t_lift is None:
+        return None
+    cmds = [c for c in episode['commands'] if is_hand(c, 'close') and not refused(c) and c['time'] <= t_lift+1e-9]
+    if not cmds:
+        return None
+    steps = episode['steps']
+    z0 = box(step_at(steps, cmds[-1]['time']))['position'][2]
+    before = [s for s in steps if s['time'] < t_lift-1e-9 and box(s)['position'][2]-z0 <= rise_m]
+    return before[-1]['time'] if before else cmds[-1]['time']
+
+
+def sustained_loss(steps, off, hold_s):
+    """Added after the first computation (README): the first frame from which both hands stay closed with both
+    forces under ``off`` for ``hold_s`` seconds."""
+    start = None
+    for s in steps:
+        if closed(s) and max(forces(s)) < off:
+            start = s['time'] if start is None else start
+            if s['time']-start >= hold_s-1e-9:
+                return start
+        else:
+            start = None
+    return None
+
+
+def drop_timing(episode, t, verdict):
+    """The drop moments of one episode (README), with the command executing at each and the grip figures."""
+    steps = episode['steps']
+    rest, lifted_m, off = rest_z(episode), value(t, 'lifted_height_m'), value(t, 'place_hands_off_n')
+    t_lift = next((s['time'] for s in steps if holding(s, rest, lifted_m)), None)
+    v = (verdict.get('failed_check') or {}).get('value') or {}
+    judged = v.get('dropped_at') if isinstance(v, dict) else None
+    fell = v.get('fell_at') if isinstance(v, dict) else None
+    later = [s for s in steps if t_lift is not None and s['time'] > t_lift]
+    lost = next((s['time'] for s in later if closed(s) and max(forces(s)) < off), None)
+    lost_05 = sustained_loss(later, off, .5)
+    table = next((s['time'] for s in later if box(s)['position'][2]-rest < TABLE_M), None)
+    out = {'t_lift': t_lift, 'judge_dropped_at': judged, 'judge_fell_at': fell, 'force_lost_at': lost,
+           'force_lost_05_at': lost_05, 'table_at': table}
+    end_ = judged if judged is not None else (table if table is not None else steps[-1]['time'])
+    src = sources(episode)
+    out['reference_refused_before_drop'] = 0 if t_lift is None else sum(
+        1 for c in episode['commands'] if src[c['index']] == 'reference' and refused(c) and t_lift <= c['time'] <= end_)
+    for key in ('judge_dropped_at', 'force_lost_at', 'force_lost_05_at', 'table_at'):
+        c, between = active(episode, out[key])
+        out[key.replace('_at', '_command')] = None if c is None else (
+            label(episode, c, t_lift)+(f"（#{c['index']}）")+('，指令间隙' if between else ''))
+    grip = grip_moment(episode, t_lift)
+    out['grip_at'] = grip
+    out['grip'] = None if grip is None else summary_at(steps, grip-GRIP_WINDOW_S, grip)
+    out['at_lift'] = None if t_lift is None else summary_at(steps, t_lift, t_lift)
+    out['hold_2s'] = None if t_lift is None else summary_at(steps, t_lift, t_lift+2.)
+    out['before_lost'] = None if lost is None else summary_at(steps, lost-.5, lost-.5)
+    out['at_lost'] = None if lost is None else summary_at(steps, lost, lost)
+    end = judged or lost or table
+    out['series'] = [] if t_lift is None else [
+        {'t': s['time'], 'dz_m': box(s)['position'][2]-rest, 'gap_m': gap(s), 'left_n': forces(s)[0],
+         'right_n': forces(s)[1], 'closed': closed(s)}
+        for s in window(steps, t_lift-1., (end if end is not None else t_lift+2.)+.5)
+        if abs(round(s['time']/SERIES_STEP_S)*SERIES_STEP_S-s['time']) < .011]
+    return out
+
+
+# ---- one run, one cell --------------------------------------------------------------------------
+def episode_row(run, t, tools):
+    """Everything for one run folder: the funnel, observation time, ending, the frozen readings and drop timing."""
+    from exp5_analysis import cut_at, done_time
+    from kimodo_vla.agent.episode_log import load_episode
+    from kimodo_vla.agent.judge import judge
+    if 'fk' not in tools:
+        from exp5_analysis import AGENTIC, REPO
+        from kimodo_vla.core.types import G1_JOINT_NAMES
+        from kimodo_vla.oracle.geometry import XmlFK
+        tools['grasp'] = json.loads((AGENTIC/'configs'/'grasp-loop.json').read_text())
+        tools['fk'] = XmlFK(REPO/'kimodo_vla/skeleton/assets/g1skel34/xml/g1.xml', G1_JOINT_NAMES)
+    episode = load_episode(run)
+    ladder = Path(run)/'loop'/'ladder.jsonl'
+    episode['ladder'] = [json.loads(x) for x in ladder.read_text().splitlines() if x.strip()] if ladder.exists() else []
+    done = done_time(run, episode)
+    summary = episode.get('summary') or {}
+    full = judge(episode, t, fk=tools['fk'], grasp_config=tools['grasp'])
+    cut = judge(cut_at(episode, done), t, fk=tools['fk'], grasp_config=tools['grasp']) if done is not None else full
+    f = funnel(episode, t, done, summary.get('end_reason'))
+    moved = first_reach_moved(episode)
+    row = {'run': Path(run).name, 'done_time': done, 'end_reason': summary.get('end_reason'),
+           'ending': ending(episode.get('summary')), 'first_reach': moved, **f,
+           'observation': observation_time(episode, t, done),
+           'frozen': {'cut': {'success': bool(cut['success']), 'link': 'success' if cut['success'] else str(cut['link']),
+                              'phase': cut.get('phase')},
+                      'tail': {'success': bool(full['success']), 'link': 'success' if full['success'] else str(full['link']),
+                               'phase': full.get('phase')}}}
+    if str(cut['link']) == '5' and not cut['success']:
+        row['drop'] = drop_timing(cut_at(episode, done) if done is not None else episode, t, cut)
+    row['grip_figures'] = drop_timing(episode, t, {}) if not row.get('drop') else None
+    return row
+
+
+def cell(folder, t=None, tools=None):
+    t, tools = t or thresholds(), {} if tools is None else tools
+    out = {}
+    for run in sorted(p for p in Path(folder).iterdir() if (p/'loop').is_dir()):
+        m = EPISODE.search(run.name)
+        if m:
+            out[f'g{m[1]}r{m[2]}'] = episode_row(run, t, tools)
+    return out
+
+
+# ---- tables -------------------------------------------------------------------------------------
+def count(rows, key):
+    vals = [r['cumulative'][key] for r in rows]
+    n_none = sum(v is None for v in vals)
+    return f"{sum(v is True for v in vals)}" + (f"（观察时间不够 {n_none}）" if n_none else '')
+
+
+def funnel_table(cells):
+    names = list(cells)
+    n = {k: len(v) for k, v in cells.items()}
+    out = ['| 关 | '+' | '.join(f'{k}（{n[k]} 个）' for k in names)+' |', '|---'*(len(names)+1)+'|']
+    moved = lambda v: sum(1 for r in v.values() if r['first_reach'] and r['first_reach'][0] > MOVED_M)
+    out.append('| 0 第一次伸手后箱子被碰动 > 1 cm（诊断，不是一关） | '+' | '.join(str(moved(cells[k])) for k in names)+' |')
+    for key, name in STAGES:
+        out.append(f'| {name} | '+' | '.join(count(list(cells[k].values()), key) for k in names)+' |')
+    for reading, title in (('cut', '冻结判定：截在宣布完成处'), ('tail', '冻结判定：带 6 s 空跑')):
+        out.append(f'| {title} | '+' | '.join(str(sum(r['frozen'][reading]['success'] for r in cells[k].values()))
+                                             for k in names)+' |')
+    return out+['']
+
+
+def ending_table(cells):
+    out = ['| 格 | 结束方式 | 回合数 | 没张过手 | 最后一次张手后：截断的日志不到 5 s | 整份日志也不到 5 s |', '|---|---|---|---|---|---|']
+    for k, v in cells.items():
+        for e, rows in sorted(Counter(r['ending'] for r in v.values()).items()):
+            rs = [r for r in v.values() if r['ending'] == e]
+            no = sum(r['observation'] is None for r in rs)
+            cut = sum(1 for r in rs if r['observation'] and not r['observation']['cut_enough'])
+            full = sum(1 for r in rs if r['observation'] and not r['observation']['full_enough'])
+            out.append(f'| {k} | {e} | {len(rs)} | {no} | {cut} | {full} |')
+    return out+['']
+
+
+def first_failure(r):
+    return next((name for key, name in STAGES if r['cumulative'][key] is not True), '全过')
+
+
+def episode_table(cells):
+    names = list(cells)
+    keys = sorted(set().union(*cells.values()))
+    out = ['| 回合 | '+' | '.join(f'{k}：停在哪一关（冻结判定截断 / 带空跑）' for k in names)+' |', '|---'*(len(names)+1)+'|']
+    for key in keys:
+        row = []
+        for k in names:
+            r = cells[k].get(key)
+            if r is None:
+                row.append('—')
+                continue
+            f = r['frozen']
+            row.append(f"{first_failure(r)}（{f['cut']['link']} / {f['tail']['link']}）")
+        out.append(f'| {key} | '+' | '.join(row)+' |')
+    return out+['']
+
+
+def fmt(x, d=2):
+    return '—' if x is None else f'{x:.{d}f}'
+
+
+def fig(s):
+    return '—' if s is None else f"{s['gap_m']:.3f} / {s['left_n']:.1f} / {s['right_n']:.1f}"
+
+
+def drop_table(cells, name, compare=None):
+    rows = {k: r for k, r in cells[name].items() if r.get('drop')}
+    out = ['| 回合 | 抬起时刻 s | 冻结判定的离手时刻（指令） | 手上的力消失，第一帧（指令） | 手上的力消失并持续 0.5 s（指令；算完第一遍后加） '
+           '| 箱子回到桌面高度（指令） | 抬起到离手之间参考被拒收的指令 |', '|---|---|---|---|---|---|---|']
+    for k, r in rows.items():
+        d = r['drop']
+        rel = lambda x: '—' if x is None or d['t_lift'] is None else f"+{x-d['t_lift']:.2f} s"
+        cell_ = lambda key: f"{rel(d[key+'_at'])}（{d[key+'_command'] or '—'}）"
+        out.append(f"| {k} | {fmt(d['t_lift'])} | {cell_('judge_dropped')}"
+                   f"{'，摔倒 '+fmt(d['judge_fell_at']) if d['judge_fell_at'] else ''} | {cell_('force_lost')} "
+                   f"| {cell_('force_lost_05')} | {cell_('table')} | {d['reference_refused_before_drop']} |")
+    out += ['', '两手间距 m / 左手力 N / 右手力 N（每只手的力是各部件受力的向量和，见限定语）：', '',
+            '| 回合 | 夹紧时刻 | 抬起时刻 | 力消失前 0.5 s | 力消失那一帧 | '
+            + (f'{compare} 同一布局：夹紧时刻 | {compare}：抬起时刻 | {compare}：抬起后 2 s 中位数 |' if compare else ''),
+            '|---|---|---|---|---|' + ('---|---|---|' if compare else '')]
+    for k, r in rows.items():
+        d = r['drop']
+        line = f"| {k} | {fig(d['grip'])} | {fig(d['at_lift'])} | {fig(d['before_lost'])} | {fig(d['at_lost'])} |"
+        if compare:
+            c = (cells[compare].get(k) or {})
+            g = c.get('drop') or c.get('grip_figures') or {}
+            line += f" {fig(g.get('grip'))} | {fig(g.get('at_lift'))} | {fig(g.get('hold_2s'))} |"
+        out.append(line)
+    return out+['']
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'FOLDER'), required=True)
+    p.add_argument('--drops', action='append', default=[])
+    p.add_argument('--compare')
+    p.add_argument('--out', type=Path)
+    a = p.parse_args()
+    t, tools = thresholds(), {}
+    cells = {name: cell(folder, t, tools) for name, folder in a.cell}
+    text = ['### 漏斗（累积通过数）', ''] + funnel_table(cells)
+    text += ['### 结束方式和观察时间', ''] + ending_table(cells)
+    for name in a.drops:
+        text += [f'### 掉落时机：{name}', ''] + drop_table(cells, name, a.compare)
+    text += ['### 每回合停在哪一关', ''] + episode_table(cells)
+    print('\n'.join(text))
+    if a.out:
+        a.out.write_text(json.dumps(cells, indent=1, default=str, ensure_ascii=False))
+
+
+if __name__ == '__main__':
+    main()
