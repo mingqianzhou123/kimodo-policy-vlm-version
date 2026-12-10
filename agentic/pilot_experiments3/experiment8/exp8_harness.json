@@ -119,6 +119,27 @@
     "lift_first": true
    },
    "_about": "door_ref_tuck2 with the hand lifted off the lever before the chest pose, and a palm-down chest pose when the planner refuses the palm-forward one (dev seed 94002: the direct lever-to-chest move was refused, 61 deg rotation error vs 60 allowed). Development variant (dev seeds only)."
+  },
+  "door_ref_tuck4": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.7,
+    "max_walks": 4,
+    "forward_m": 0.38,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    },
+    "lift_first": true
+   },
+   "_about": "door_ref_tuck3 with more fallbacks: chest poses palm forward, palm down, and both 8 cm farther ahead and 3 cm wider; if none is reachable the hands stay open (arms at the sides); a refused walk opens the hands and does not count (dev seed 94003 with tuck3: both chest poses refused, the walks then refused). Development variant (dev seeds only)."
   }
  }
 }

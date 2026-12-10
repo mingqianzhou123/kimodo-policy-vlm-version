@@ -110,7 +110,7 @@ class DoorScript(ProbeScript):
         super().__init__(task, **{'push_m': (), **probe})
         self.o.update(line_m=line_m, past_m=past_m, walk_step_m=walk_step_m, hold_s=hold_s, retry_z=retry_z,
                       tuck=tuck, max_walks=max_walks, lift_first=lift_first)
-        self.pressed, self.retried, self.through_walks, self.alt_tuck = False, False, 0, None
+        self.pressed, self.retried, self.through_walks, self.alt_tucks, self.opened = False, False, 0, [], False
 
     def hinge(self, observation):
         joints = _obj(observation, 'door_state')
@@ -118,10 +118,17 @@ class DoorScript(ProbeScript):
 
     def next(self, observation):
         last = observation.get('last_command') or {}
-        if (self.alt_tuck and last.get('status') == 'planner_refused' and last.get('command', {}).get('type') == 'hand_pose'
-                and self.queue and self.queue[0]['type'] == 'hand'):
-            alt, self.alt_tuck = self.alt_tuck, None     # the chest pose was refused: the palm-down one instead
-            return alt
+        refused = last.get('status') == 'planner_refused'
+        kind = last.get('command', {}).get('type')
+        if refused and kind == 'hand_pose' and self.queue and self.queue[0]['type'] == 'hand':
+            if self.alt_tucks:                           # the chest pose was refused: the next fallback pose
+                return self.alt_tucks.pop(0)
+            self.queue.pop(0)                            # none reachable: walk with open hands (arms at the sides)
+        if refused and kind == 'walk' and self.stage == 'through':
+            self.through_walks -= 1                      # a refused walk does not count
+            if not self.opened:                          # the closed hands hold the arms where the planner cannot
+                self.opened = True
+                return {'type': 'hand', 'left': 'open', 'right': 'open'}
         if self.stage in ('face', 'walk') or (self.stage == 'hand' and self.queue):
             return super().next(observation)
         along, through, side, wrist, top = self.geometry(observation)
@@ -146,14 +153,18 @@ class DoorScript(ProbeScript):
                 yaw = np.radians(robot['heading_deg'])
                 fwd, left = np.array([np.cos(yaw), np.sin(yaw)]), np.array([-np.sin(yaw), np.cos(yaw)])
                 p = _ground(robot['pelvis'])
-                at = lambda k: [*map(float, p+tuck['forward_m']*fwd+k*tuck['half_m']*left), float(tuck['z'])]
-                hands = {s: {'position': at(k), 'palm': [float(fwd[0]), float(fwd[1]), 0.], 'fingers': [0., 0., 1.]}
-                         for s, k in (('left', 1), ('right', -1))}
-                # fallback: palm down, fingers toward the midline (the lever's orientation for the right hand)
-                inward = {s: {'position': at(k), 'palm': [0., 0., -1.], 'fingers': [float(-k*left[0]), float(-k*left[1]), 0.]}
-                          for s, k in (('left', 1), ('right', -1))}
-                self.alt_tuck = {'type': 'hand_pose', 'hands': inward, 'duration_s': 1.5}
-                self.queue = [{'type': 'hand_pose', 'hands': hands, 'duration_s': 1.5},
+                at = lambda k, far: [*map(float, p+(tuck['forward_m']+far*0.08)*fwd+k*(tuck['half_m']+far*0.03)*left),
+                                     float(tuck['z'])]
+                ahead = lambda far: {'type': 'hand_pose', 'duration_s': 1.5, 'hands': {
+                    s: {'position': at(k, far), 'palm': [float(fwd[0]), float(fwd[1]), 0.], 'fingers': [0., 0., 1.]}
+                    for s, k in (('left', 1), ('right', -1))}}
+                # palm down, fingers toward the midline (the lever's orientation for the right hand)
+                inward = lambda far: {'type': 'hand_pose', 'duration_s': 1.5, 'hands': {
+                    s: {'position': at(k, far), 'palm': [0., 0., -1.], 'fingers': [float(-k*left[0]), float(-k*left[1]), 0.]}
+                    for s, k in (('left', 1), ('right', -1))}}
+                # fallbacks when the planner refuses: palm down, then both a little farther out
+                self.alt_tucks = [inward(0), ahead(1), inward(1)]
+                self.queue = [ahead(0),
                               {'type': 'hand', 'left': 'close', 'right': 'close'}]
                 return self.queue.pop(0)
         if self.queue:
