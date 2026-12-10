@@ -80,7 +80,7 @@ def knee_clearance(steps, stand, size, t0, t1):
     return {k: (float(min(v)) if v else None) for k, v in out.items()}
 
 
-def check(run):
+def check(run, stance_m=STANCE_M):
     run = Path(run)
     record = json.loads((run/'low-box.json').read_text()) if (run/'low-box.json').exists() else None
     steps, commands = lines(run/'loop'/'steps.jsonl'), lines(run/'loop'/'commands.jsonl')
@@ -145,11 +145,12 @@ def check(run):
         if boxes:
             bx = boxes[0][1]['position']
             walks = [c for c in commands if c['type'] == 'walk' and c['kind'] == 'end' and c['time'] <= s0['time']]
-            err = lambda root: [float((bx[0]-root[0])-STANCE_M), float(root[1]-bx[1])]
+            err = lambda root: [float((bx[0]-root[0])-stance_m), float(root[1]-bx[1])]
             out['stance_errors_m'] = [err(c['measured']['root']) for c in walks]
             out['stance_error_at_squat_m'] = err(s0['measured']['root'])
             before = [s for s in steps if s['time'] <= s0['time']]
-            out['closest_ahead_error_m'] = float(min((bx[0]-s['root_pos'][0])-STANCE_M for s in before)) if before else None
+            out['closest_ahead_error_m'] = float(min((bx[0]-s['root_pos'][0])-stance_m for s in before)) if before else None
+            out['stance_m'] = stance_m
         size = BOX_SIZE_M
         if (run/'loop'/'scene.json').exists():
             size = json.loads((run/'loop'/'scene.json').read_text()).get('box_size_m', [BOX_SIZE_M]*3)
@@ -239,8 +240,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('runs', nargs='+', type=Path)
     p.add_argument('--json', type=Path)
+    p.add_argument('--stance-m', type=float, default=STANCE_M, help='low_stance_m of the squat episodes (default 0.30)')
     a = p.parse_args()
-    rows = [check(run) for run in sorted(a.runs)]
+    rows = [check(run, a.stance_m) for run in sorted(a.runs)]
     print(table(rows))
     if any(r.get('squat') for r in rows):
         print()
