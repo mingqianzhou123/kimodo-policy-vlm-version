@@ -110,9 +110,31 @@ class DoorReader:
         if view is None:
             return {}
         tf = view.get_link_transforms()
-        tf = tf.numpy() if hasattr(tf, 'numpy') else np.asarray(tf)
+        if hasattr(tf, 'detach'):          # torch (the view's backend is on the GPU)
+            tf = tf.detach().cpu().numpy()
+        elif hasattr(tf, 'numpy'):         # warp
+            tf = tf.numpy()
         tf = np.asarray(tf, dtype=float).reshape(-1, len(names), 7)[0]
         return {n: (tf[i, :3], quat_xyzw_to_matrix(tf[i, 3:7])) for i, n in enumerate(names)}
+
+    def dof_props(self):
+        """The door joints' drive and friction values as the physics engine holds them now (the latch changes them)."""
+        view, _ = self.view()
+        if view is None:
+            return {}
+        names = [str(n).rsplit('/', 1)[-1] for n in (getattr(view.shared_metatype, 'dof_names', None) or [])]
+        out = {}
+        for key, getter in (('stiffness', 'get_dof_stiffnesses'), ('damping', 'get_dof_dampings'),
+                            ('max_force', 'get_dof_max_forces'), ('friction', 'get_dof_friction_coefficients'),
+                            ('position_rad', 'get_dof_positions'), ('limits_rad', 'get_dof_limits')):
+            try:
+                v = getattr(view, getter)()
+                v = v.detach().cpu().numpy() if hasattr(v, 'detach') else np.asarray(v)
+                v = np.asarray(v, dtype=float)[0]
+                out[key] = {n: v[i].tolist() for i, n in enumerate(names)}
+            except Exception as error:     # a getter this engine version lacks
+                out[key] = repr(error)[:200]
+        return out
 
     @staticmethod
     def link_key(names, wanted):
@@ -134,6 +156,7 @@ class DoorReader:
         poses = self.link_poses()
         names = list(poses)
         extra['door_links'] = names
+        extra['door_dof_props'] = self.dof_props()
         for piece in (LEAF, HANDLE, FRAME):
             box = stage_bounds(f'{DOOR}/{piece}')
             if box is None:
@@ -188,6 +211,8 @@ class DoorReader:
     def state(self):
         """Every step: angles and latch as Arena reads them, the leaf and handle as they are now."""
         out = self.diagnostics()
+        props = self.dof_props()
+        out['dof'] = {k: props.get(k) for k in ('stiffness', 'damping', 'max_force')}
         poses = self.link_poses()
         names = list(poses)
         for piece, key in ((LEAF, 'leaf'), (HANDLE, 'handle')):
