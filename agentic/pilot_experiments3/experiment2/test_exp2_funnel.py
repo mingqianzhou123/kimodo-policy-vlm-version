@@ -38,10 +38,17 @@ def command(i, kind, t0, t1, src, **cmd):
     if kind == 'hand_pose':
         c['target'] = {'wrists': {'left': {'position': [0, 0, cmd.get('z', REST)]}, 'right': {'position': [0, 0, cmd.get('z', REST)]}}}
         c['measured'] = {'wrists': {'left': {'position': [0, 0, cmd.get('z0', REST)]}, 'right': {'position': [0, 0, cmd.get('z0', REST)]}}}
-    return c, {'call': i, 'ladder': {'source': src}}
+    return c, {'call': i, 'ladder': {'step': 1, 'source': src}}
 
 
-def episode(timeline, commands, summary=None):
+GRASP = {'event': 'reference plan', 'stage': 'grasp', 'items': ['hands', 'hands', 'hands', 'hand', 'hands', 'hands', 'stance', 'stance']}
+CARRY = {'event': 'reference plan', 'stage': 'carry', 'items': ['stance']}
+PLACE = {'event': 'reference plan', 'stage': 'place',
+         'items': ['stance', 'stance', 'stance', 'hands', 'hands', 'hand', 'hands', 'stance', 'hand', 'hand']}
+APPROACH = {'event': 'reference plan', 'stage': 'approach', 'items': ['stance']}
+
+
+def episode(timeline, commands, summary=None, ladder=()):
     """timeline: list of (t0, t1, kwargs for step) segments, sampled every DT."""
     steps = []
     for t0, t1, kw in timeline:
@@ -52,7 +59,7 @@ def episode(timeline, commands, summary=None):
     cmds, calls = zip(*commands) if commands else ((), ())
     return {'steps': steps, 'commands': list(cmds), 'vlm': list(calls),
             'scene': {'objects': [{'name': 'box', 'position': [0., 0., REST], 'size': [.21]*3}, LAYER]},
-            'summary': summary}
+            'summary': summary, 'ladder': list(ladder)}
 
 
 CLOSED = (True, True)
@@ -126,7 +133,7 @@ def test_dropped_during_carry_fails_stage_five_not_four():
     cmds = [command(0, 'hand_pose', 0., 2., 'model'), command(1, 'hand', 2., 2.6, 'model', left='close', right='close'),
             command(2, 'hand_pose', 2.7, 3.2, 'model', z=REST+.15, z0=REST), command(3, 'hand_pose', 3.3, 4.5, 'reference'),
             command(4, 'walk', 4.6, 5.5, 'reference'), command(5, 'walk', 5.6, 12., 'reference')]
-    e = episode(tl, cmds)
+    e = episode(tl, cmds, ladder=[GRASP, CARRY])
     c = f.funnel(e, T)['cumulative']
     assert c['held_2s'] and c['held_at_carry'] and not c['reached']
     d = f.drop_timing(e, T, {'failed_check': {'value': {'dropped_at': 7.0, 'fell_at': None}}})
@@ -138,6 +145,14 @@ def test_dropped_during_carry_fails_stage_five_not_four():
     assert d['grip']['gap_m'] == pytest.approx(.33) and d['grip']['left_n'] == pytest.approx(0.)
     assert d['at_lift']['left_n'] == pytest.approx(9.)
     assert d['before_lost']['left_n'] == pytest.approx(1.5)
+    assert d['force_lost_05_at'] == pytest.approx(7.)
+    assert d['reference_refused_before_drop'] == 0
+
+
+def test_sustained_loss_ignores_a_flicker():
+    steps = [step(i*DT, closed=CLOSED, left=0. if 10 <= i < 12 or i >= 40 else 5., right=0.)
+             for i in range(80)]
+    assert f.sustained_loss(steps, 1., .5) == pytest.approx(40*DT)
 
 
 def test_labels_follow_the_reference_queue():
@@ -148,10 +163,13 @@ def test_labels_follow_the_reference_queue():
             command(7, 'walk', 6.1, 7., 'reference'), command(8, 'hand_pose', 7.1, 8., 'reference'),
             command(9, 'walk', 8.1, 9., 'reference'), command(10, 'hand_pose', 9.1, 10., 'model', z=REST-.1, z0=REST),
             command(11, 'hand', 10.1, 10.5, 'model', left='open', right='open')]
-    e = episode([(0., 11., {})], cmds)
-    names = [f.label(e, c, 3.0) for c in e['commands']]
+    e = episode([(0., 11., {})], cmds, ladder=[APPROACH, GRASP, CARRY, CARRY, PLACE])
+    names = [f.label(e, c) for c in e['commands']]
+    # command 8 is the insert; the insert check returned nothing, so the walk after it is the walk in
     assert names == ['参考：走近', '模型：伸手（平移）', '模型：合手', '模型：伸手（抬起）', '参考：往身体收', '参考：后退',
                      '参考：搬运行走', '参考：搬运行走', '参考：调高度（insert）', '参考：走进货架', '模型：伸手（放低）', '模型：张手']
+    e['commands'][7]['type'] = 'hand_pose'           # a carry item that lowers the box under the board above
+    assert f.label(e, e['commands'][7]) == '参考：搬运中放低到层板下（carry height）'
     c, between = f.active(e, 4.05)
     assert c['index'] == 4 and between
 

@@ -196,8 +196,52 @@ def ending(summary):
 
 
 # ---- drop timing --------------------------------------------------------------------------------
-def label(episode, c, t_lift):
-    """Who sent the command and which kind (README, drop timing)."""
+# The reference's queue items by stage (exp4_ladder.GRASP_TAGS / PLACE_TAGS, exp3_scripted.TaskScript): names in order.
+QUEUE_NAMES = {'approach': ['走近'], 'carry': ['搬运行走'],
+               'grasp': ['靠近路径', '靠近路径', '靠近路径', '合手', '往里压', '抬起', '往身体收', '后退'],
+               'place': ['调高度（insert）', '调高度（insert check）', '走进货架', '放下', '松开', '张手', '撤手', '退开',
+                         '张手', '张手']}
+OWNED = {1: ('stance',), 2: ('stance', 'hands'), 3: ('stance', 'hands'), 4: ('stance', 'hands'), 5: ('stance', 'hands', 'hand')}
+
+
+def ladder_step(episode):
+    return next(((v.get('ladder') or {}).get('step') for v in episode.get('vlm') or [] if v.get('ladder')), None)
+
+
+def reference_names(episode):
+    """Reference command index -> which queue item it is, read from loop/ladder.jsonl's 'reference plan' events in
+    order (the ladder hands the reference's items out in queue order; items the step leaves to the model are skipped,
+    and the insert check is skipped when it returned nothing). Empty without ladder events."""
+    events, step = episode.get('ladder') or [], ladder_step(episode)
+    if not events or step not in OWNED:
+        return {}
+    items = []
+    for e in events:
+        if e.get('event') != 'reference plan':
+            continue
+        names = QUEUE_NAMES.get(e['stage'], [])
+        for i, kind in enumerate(e['items']):
+            name = names[i] if i < len(names) else names[-1] if names else e['stage']
+            if kind in OWNED[step]:
+                items.append(name)
+    src = sources(episode)
+    out, k = {}, 0
+    for c in episode['commands']:
+        if src[c['index']] != 'reference':
+            continue
+        if k < len(items) and items[k] == '调高度（insert check）' and c['type'] != 'hand_pose':
+            k += 1
+        if k < len(items):
+            name = items[k]
+            if name == '搬运行走' and c['type'] == 'hand_pose':
+                name = '搬运中放低到层板下（carry height）'
+            out[c['index']] = name
+        k += 1
+    return out
+
+
+def label(episode, c, t_lift=None):
+    """Who sent the command and which kind (README, drop timing; reference items from the ladder's queue log)."""
     if c is None:
         return '—'
     src = sources(episode)[c['index']]
@@ -212,30 +256,8 @@ def label(episode, c, t_lift):
                 return '模型：伸手（抬起）' if dz > .01 else ('模型：伸手（放低）' if dz < -.01 else '模型：伸手（平移）')
             return '模型：伸手'
         return f"模型：{c['type']}"
-    if t_lift is None or c['time'] < t_lift-1e-9:
-        return '参考：走近' if c['type'] in ('walk', 'turn') else f"参考：{c['type']}（抬起之前）"
-    after = [x for x in episode['commands'] if sources(episode)[x['index']] == 'reference' and x['time'] >= t_lift-1e-9]
-    names, phase = {}, 'tuck'
-    for x in after:
-        if phase == 'tuck':
-            names[x['index']] = '参考：往身体收' if x['type'] == 'hand_pose' else '参考：后退'
-            phase = 'back' if x['type'] == 'hand_pose' else 'carry'
-        elif phase == 'back':
-            names[x['index']] = '参考：后退' if x['type'] in ('walk', 'turn') else f"参考：{x['type']}"
-            phase = 'carry'
-        elif phase == 'carry':
-            if x['type'] == 'hand_pose':
-                names[x['index']], phase = '参考：调高度（insert）', 'insert'
-            else:
-                names[x['index']] = '参考：搬运行走'
-        elif phase == 'insert':
-            if x['type'] == 'hand_pose':
-                names[x['index']] = '参考：调高度（insert）'
-            else:
-                names[x['index']], phase = '参考：走进货架', 'walkin'
-        else:
-            names[x['index']] = '参考：走进货架' if x['type'] in ('walk', 'turn') else '参考：放下、松开、撤手'
-    return names.get(c['index'], f"参考：{c['type']}")
+    name = reference_names(episode).get(c['index'])
+    return f'参考：{name}' if name else f"参考：{c['type']}"
 
 
 def active(episode, t):
@@ -273,6 +295,20 @@ def grip_moment(episode, t_lift, rise_m=TABLE_M):
     return before[-1]['time'] if before else cmds[-1]['time']
 
 
+def sustained_loss(steps, off, hold_s):
+    """Added after the first computation (README): the first frame from which both hands stay closed with both
+    forces under ``off`` for ``hold_s`` seconds."""
+    start = None
+    for s in steps:
+        if closed(s) and max(forces(s)) < off:
+            start = s['time'] if start is None else start
+            if s['time']-start >= hold_s-1e-9:
+                return start
+        else:
+            start = None
+    return None
+
+
 def drop_timing(episode, t, verdict):
     """The drop moments of one episode (README), with the command executing at each and the grip figures."""
     steps = episode['steps']
@@ -283,10 +319,15 @@ def drop_timing(episode, t, verdict):
     fell = v.get('fell_at') if isinstance(v, dict) else None
     later = [s for s in steps if t_lift is not None and s['time'] > t_lift]
     lost = next((s['time'] for s in later if closed(s) and max(forces(s)) < off), None)
+    lost_05 = sustained_loss(later, off, .5)
     table = next((s['time'] for s in later if box(s)['position'][2]-rest < TABLE_M), None)
     out = {'t_lift': t_lift, 'judge_dropped_at': judged, 'judge_fell_at': fell, 'force_lost_at': lost,
-           'table_at': table}
-    for key in ('judge_dropped_at', 'force_lost_at', 'table_at'):
+           'force_lost_05_at': lost_05, 'table_at': table}
+    end_ = judged if judged is not None else (table if table is not None else steps[-1]['time'])
+    src = sources(episode)
+    out['reference_refused_before_drop'] = 0 if t_lift is None else sum(
+        1 for c in episode['commands'] if src[c['index']] == 'reference' and refused(c) and t_lift <= c['time'] <= end_)
+    for key in ('judge_dropped_at', 'force_lost_at', 'force_lost_05_at', 'table_at'):
         c, between = active(episode, out[key])
         out[key.replace('_at', '_command')] = None if c is None else (
             label(episode, c, t_lift)+(f"（#{c['index']}）")+('，指令间隙' if between else ''))
@@ -319,6 +360,8 @@ def episode_row(run, t, tools):
         tools['grasp'] = json.loads((AGENTIC/'configs'/'grasp-loop.json').read_text())
         tools['fk'] = XmlFK(REPO/'kimodo_vla/skeleton/assets/g1skel34/xml/g1.xml', G1_JOINT_NAMES)
     episode = load_episode(run)
+    ladder = Path(run)/'loop'/'ladder.jsonl'
+    episode['ladder'] = [json.loads(x) for x in ladder.read_text().splitlines() if x.strip()] if ladder.exists() else []
     done = done_time(run, episode)
     summary = episode.get('summary') or {}
     full = judge(episode, t, fk=tools['fk'], grasp_config=tools['grasp'])
@@ -412,14 +455,15 @@ def fig(s):
 
 def drop_table(cells, name, compare=None):
     rows = {k: r for k, r in cells[name].items() if r.get('drop')}
-    out = ['| 回合 | 抬起时刻 s | 冻结判定的离手时刻（指令） | 手上的力消失（指令） | 箱子回到桌面高度（指令） |',
-           '|---|---|---|---|---|']
+    out = ['| 回合 | 抬起时刻 s | 冻结判定的离手时刻（指令） | 手上的力消失，第一帧（指令） | 手上的力消失并持续 0.5 s（指令；算完第一遍后加） '
+           '| 箱子回到桌面高度（指令） | 抬起到离手之间参考被拒收的指令 |', '|---|---|---|---|---|---|---|']
     for k, r in rows.items():
         d = r['drop']
         rel = lambda x: '—' if x is None or d['t_lift'] is None else f"+{x-d['t_lift']:.2f} s"
-        out.append(f"| {k} | {fmt(d['t_lift'])} | {rel(d['judge_dropped_at'])}（{d['judge_dropped_command'] or '—'}）"
-                   f"{'，摔倒 '+fmt(d['judge_fell_at']) if d['judge_fell_at'] else ''} | {rel(d['force_lost_at'])}（{d['force_lost_command'] or '—'}） "
-                   f"| {rel(d['table_at'])}（{d['table_command'] or '—'}） |")
+        cell_ = lambda key: f"{rel(d[key+'_at'])}（{d[key+'_command'] or '—'}）"
+        out.append(f"| {k} | {fmt(d['t_lift'])} | {cell_('judge_dropped')}"
+                   f"{'，摔倒 '+fmt(d['judge_fell_at']) if d['judge_fell_at'] else ''} | {cell_('force_lost')} "
+                   f"| {cell_('force_lost_05')} | {cell_('table')} | {d['reference_refused_before_drop']} |")
     out += ['', '两手间距 m / 左手力 N / 右手力 N（每只手的力是各部件受力的向量和，见限定语）：', '',
             '| 回合 | 夹紧时刻 | 抬起时刻 | 力消失前 0.5 s | 力消失那一帧 | '
             + (f'{compare} 同一布局：夹紧时刻 | {compare}：抬起时刻 | {compare}：抬起后 2 s 中位数 |' if compare else ''),
