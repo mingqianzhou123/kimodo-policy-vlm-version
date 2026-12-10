@@ -50,6 +50,11 @@ p.add_argument('--grasp-task',choices=['box','hammer'],default='box',help='Grasp
 p.add_argument('--latch-delay-steps',type=int,default=75)
 p.add_argument('--stand-still',action='store_true',help='Grasp loop: never walk, reach from where the robot stands')
 p.add_argument('--native-walk',action='store_true',help='Grasp loop: walk the official Kimodo way (settings: the configuration\'s wide section)')
+p.add_argument('--command-loop',help='Command loop configuration (JSON): a commander issues body commands one at a time (kimodo_vla/agent)')
+p.add_argument('--commander',help='With --command-loop: which commander of the configuration')
+p.add_argument('--command-task',choices=['pp_box','sit_sofa','vision_navi'],help='With --command-loop: the task')
+p.add_argument('--condition',default='',help='With --command-loop: condition name, recorded only')
+p.add_argument('--tracker',default='sonic',help='With --command-loop: the tracker under the planner (selects its avoid rules)')
 p.add_argument('--carry-goal',help='Grasp loop: after a lifted grasp, walk back and run this motion goal carrying the box (kimodo_vla/oracle/carry_policy.py)')
 p.add_argument('--carry-noise-seed',type=int,help='With --carry-goal: Kimodo sampling noise of the carrying walks')
 p.add_argument('--vlm-model')
@@ -86,10 +91,32 @@ elif a.vlm_model:
     if a.mode!='hold' or a.trajectory_projection!='ik-hold':raise ValueError('Visual mode requires the standing IK-hold backend')
     policy_class=VisualTargetPolicy
     extra=dict(vlm_model=a.vlm_model,vlm_python=a.vlm_python,vlm_localizer=a.vlm_localizer)
-policy = policy_class(a.checkpoint, a.text_cache, a.run, a.mode, diffusion_steps=a.diffusion_steps,
-                      constraint_cfg=a.constraint_cfg, text_mode=a.text_mode, root_anchor=a.root_anchor,
-                      variant=a.variant,handoff_seconds=a.handoff_seconds,joint_speed=a.joint_speed,
-                      support_constraints=a.support_constraints,hand_constraints=a.hand_constraints,trajectory_projection=a.trajectory_projection,**extra)
+policy = None
+if a.command_loop:
+    import json
+    from kimodo_vla.agent.commander import ScriptedCommander, VLMCommander, load_prompt
+    from kimodo_vla.agent.loop import CommandLoopPolicy
+    config_path = Path(a.command_loop).resolve()
+    config = json.loads(config_path.read_text())
+    spec, task = config['commanders'][a.commander], config['tasks'][a.command_task]
+    limits = config.get('limits')
+    if spec['kind'] == 'scripted':
+        commander = ScriptedCommander.from_file(config_path.with_name(spec['file']), spec['name'],
+                                                {**spec.get('options', {}), 'task': a.command_task}, limits)
+    else:
+        from kimodo_vla.vlm.backends import API_BACKENDS, QwenBackend
+        backend = QwenBackend(Path(a.vlm_model)) if spec['backend'] == 'qwen' else API_BACKENDS[spec['backend']](spec['api'])
+        commander = VLMCommander(backend, load_prompt(config_path.with_name(spec['page'])), limits, spec.get('max_tokens', 256))
+    # A commander may override planner settings (e.g. the wrist feedback of the first batch's grasp).
+    config = {**config, 'planner': {**config.get('planner', {}), **spec.get('planner', {}), 'tracker': a.tracker}}
+    policy = CommandLoopPolicy(a.checkpoint, a.text_cache, a.run, config=config, task_text=task['task_text'],
+        commander=commander, meta={'task': a.command_task, 'commander_name': a.commander, 'commander_spec': spec,
+                                   'condition': a.condition, 'tracker': a.tracker, 'config': str(config_path)})
+if policy is None:
+    policy = policy_class(a.checkpoint, a.text_cache, a.run, a.mode, diffusion_steps=a.diffusion_steps,
+                          constraint_cfg=a.constraint_cfg, text_mode=a.text_mode, root_anchor=a.root_anchor,
+                          variant=a.variant,handoff_seconds=a.handoff_seconds,joint_speed=a.joint_speed,
+                          support_constraints=a.support_constraints,hand_constraints=a.hand_constraints,trajectory_projection=a.trajectory_projection,**extra)
 if a.carry_goal:
     if not a.grasp_loop or a.grasp_task!='box':raise ValueError('--carry-goal carries the box after the box grasp loop')
     from kimodo_vla.oracle.carry_policy import CarryPolicy
