@@ -113,8 +113,8 @@ def verdict(row):
 
 def table(rows):
     head = ('| 回合 | 台面 m | 箱子移动 cm | 箱子倾斜 ° | 开局成功 | 方台离桌 / 货架 m | 起点离方台 m | 下蹲时箱子在骨盆前 m | 骨盆最低 m '
-            '| 其他部位接触 | 手以外碰箱子 N | 结论 |')
-    out = [head, '|'+'---|'*12]
+            '| 下蹲开始后脚挪 m | 其他部位接触 | 手以外碰箱子 N | 结论 |')
+    out = [head, '|'+'---|'*13]
     f = lambda v, d=3: '—' if v is None else f'{v:.{d}f}'
     for r in rows:
         bad = verdict(r)
@@ -122,7 +122,7 @@ def table(rows):
             r['run'], f(r.get('stand_top_m'), 2), f(r.get('box_moved_m', 0)*100 if r.get('box_moved_m') is not None else None, 2),
             f(r.get('box_tilt_deg'), 1), '是' if r['success_at_start'] else '否',
             f"{f(r.get('table_gap_m'))} / {f(r.get('shelf_gap_m'))}", f(r.get('start_gap_m'), 2),
-            f(r.get('squat_box_ahead_m'), 3), f(r.get('pelvis_min_m')),
+            f(r.get('squat_box_ahead_m'), 3), f(r.get('pelvis_min_m')), f(r.get('foot_moved_after_squat_start_m'), 2),
             ', '.join(f'{b} {v:.0f} N' for b, v in r['other_contacts_n'].items()) or '无', f(r['box_robot_other_n'], 1),
             '过' if not bad else '不过：'+'；'.join(bad)])+' |')
     return '\n'.join(out)
