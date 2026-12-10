@@ -186,7 +186,7 @@ def refusal_reason(error):
 
 def table(rows):
     head = ('| 骨盆指令 m | 参考终态 / 格内实测均值 m | 实测 − 指令 cm | 前倾指令 ° | 实测躯干俯仰 ° | 箱子在脚前 m | 手够到的最低箱子中心 m '
-            '| 第一次不行 | 手腕实测最低 m | 骨盆在格内漂移 cm | 骨盆后移 cm | 脚离开局位置最大 cm（迈步） | 最大倾角 ° | 摔倒 | 其他部位接触 |')
+            '| 第一次不行 | 手腕实测最低 m | 骨盆在格内漂移 cm | 骨盆后移 cm | 脚离开局位置最大 cm（迈步） | 最大倾角 ° | 摔倒（判定程序：骨盆 < 0.40 m 或倾角 > 60°） | 其他部位接触 |')
     out = [head, '|'+'---|'*15]
     for r in rows:
         h = r['height']
@@ -198,7 +198,9 @@ def table(rows):
         f = lambda v, d=3: '—' if v is None else f'{v:.{d}f}'
         out.append('| '+' | '.join([
             f(h['commanded'], 2), f"{f(h.get('reference_end'))} / {f(r.get('pelvis_z_mean'))}",
-            f((r['pelvis_z_mean']-h['commanded'])*100, 1) if r.get('pelvis_z_mean') is not None else '—', f(r['pitch_commanded'], 0),
+            f((r['pelvis_z_mean']-h['commanded'])*100, 1) if r.get('pelvis_z_mean') is not None else '—',
+            f(r['pitch_commanded'], 0)+('' if r.get('pitch_status') in (None, 'completed') else
+                                       f"（拒收：{refusal_reason(r.get('pitch_error')) or r.get('pitch_status')}，前倾没变）"),
             f(np.mean(pitch), 1) if pitch else '—', f(r['ahead_m'], 2), f(r['lowest_box_z_arrived']), why, f(r['lowest_wrist_z']),
             f(r.get('drift_m', 0)*100, 1), f(r.get('pelvis_back_m', 0)*100, 1),
             '没记' if r.get('foot_moved_m') is None else f"{r['foot_moved_m']*100:.1f}（{'是' if r['stepped'] else '否'}）",
