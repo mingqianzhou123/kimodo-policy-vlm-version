@@ -85,7 +85,9 @@ def test_config_adds_two_cells_on_experiment_5():
     assert config['budgets'] == base['budgets'] and config['limits'] == base['limits'] and config['tasks'] == base['tasks']
     assert {k: strip(v) for k, v in config['commanders'].items() if k in base['commanders']} == \
         {k: strip(v) for k, v in base['commanders'].items()}
-    assert set(config['commanders'])-set(base['commanders']) == {'cross_p_codex', 'cross_q_codex'}
+    assert set(config['commanders'])-set(base['commanders']) == {'cross_p_codex', 'cross_q_codex', 'cross_q2_codex'}
+    q, q2 = dict(config['commanders']['cross_q_codex']), dict(config['commanders']['cross_q2_codex'])
+    assert q.pop('cell') == 'Q' and q2.pop('cell') == 'Q2' and q.pop('_about') != q2.pop('_about') and q == q2
     for name, cell_, step in (('cross_p_codex', 'P', 1), ('cross_q_codex', 'Q', 2)):
         new, old = dict(config['commanders'][name]), dict(base['commanders'][f'ladder{step}_codex'])
         assert new.pop('cell') == cell_ and old.pop('step') == step
@@ -257,3 +259,45 @@ def test_wrists_vs_box_in_the_robots_frame():
     assert w['left']['forward_m'] == pytest.approx(-.05) and w['left']['up_m'] == pytest.approx(.05)
     step['wrist_pos'] = [[.15, 1., .9], [.2, 1., .85]]          # both on the right
     assert not wrists_vs_box(step)['each_on_its_side']
+
+
+# ---- cell Q2 (added after Q's development episodes) ---------------------------------------------
+def test_q2_without_a_push_redoes_the_whole_grasp_without_walking():
+    _, plain_records = plain_reference()
+    world = L.World()
+    c = cell('Q2', L.Model(QRule(world)))
+    records = L.run(c, world)
+    trigger = next(i for i, r in enumerate(records) if r.get('not_executed') == REASONS['close'])
+    after = [r['command'] for r in records[trigger+1:trigger+9]]
+    assert [x['type'] for x in after] == ['hand_pose']*3+['hand', 'hand_pose', 'hand_pose', 'hand_pose', 'walk']
+    own = [r['command'] for r in plain_records if r['command']['type'] in ('hand_pose', 'hand')][:7]
+    assert [x for x in after[:7] if x['type'] == 'hand'] == [x for x in own if x['type'] == 'hand']
+    for a, b in zip([x for x in after if x['type'] == 'hand_pose'], [x for x in own if x['type'] == 'hand_pose']):
+        assert all(np.allclose(a['hands'][s]['position'], b['hands'][s]['position']) for s in ('left', 'right'))
+    done = next(e for e in c.events if e['event'] == 're-walk done')
+    assert done['walks'] == 0 and done['pelvis_moved_m'] == pytest.approx(0.)
+    assert world.box()['position'][2] == pytest.approx(BOARD_Z)
+
+
+def test_q2_walks_again_for_a_pushed_box_then_grasps_it_from_its_approach():
+    knock = np.array([.2, .15, 0.])         # within QRule's "on the table" (0.3 m), past the stance tolerance
+    world = L.World()
+    c = cell('Q2', L.Model(QRule(world, knock=knock)))
+    records = L.run(c, world)
+    trigger = next(i for i, r in enumerate(records) if r.get('not_executed') == REASONS['close'])
+    after = [(r['ladder']['source'], r['command']['type']) for r in records[trigger+1:]]
+    walks = next(i for i, (_, t) in enumerate(after) if t == 'hand_pose')
+    assert walks >= 1 and all(s == 'reference' and t in ('walk', 'turn') for s, t in after[:walks])
+    assert [t for _, t in after[walks:walks+8]] == ['hand_pose']*3+['hand', 'hand_pose', 'hand_pose', 'hand_pose', 'walk']
+    # the same grasp as the reference's own on a table where the box starts where the model pushed it
+    moved = L.World()
+    moved.box()['position'] = (np.asarray(moved.box()['position'])+knock).tolist()
+    own = [r['command'] for r in L.run(L.reference(), moved) if r['command']['type'] == 'hand_pose'][:6]
+    mine = [r['command'] for r in records[trigger+1+walks:] if r['command']['type'] == 'hand_pose'][:6]
+    for a, b in zip(mine, own):
+        assert all(np.allclose(a['hands'][s]['position'], b['hands'][s]['position']) for s in ('left', 'right'))
+    assert world.box()['position'][2] == pytest.approx(BOARD_Z)
+    events = [e['event'] for e in c.events]
+    assert events.index('re-walk') < events.index('re-walk done')
+    assert next(e for e in c.events if e['event'] == 're-walk done')['pelvis_moved_m'] > .1
+    assert [e['stage'] for e in c.events if e['event'] == 'reference plan'].count('grasp_after_rewalk') == 1

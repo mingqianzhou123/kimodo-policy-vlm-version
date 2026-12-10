@@ -36,13 +36,17 @@ _L2 = set(KEYS)-{'g0r03', 'g0r05', 'g1r02'}
 COMMITTED = {'第1级': {'cut': _L1_CUT, 'tail': _L1_CUT | {'g0r02', 'g1r06', 'g2r07'}},
              '第2级': {'cut': _L2, 'tail': _L2}}
 COMPARISONS = [('P', '第1级', '只差靠近路径是谁的'), ('Q', '第1级', '只差接触后是谁的'),
-               ('P', '第2级', '只差接触后是谁的'), ('Q', '第2级', '只差靠近路径是谁的')]
+               ('P', '第2级', '只差接触后是谁的'), ('Q', '第2级', '只差靠近路径是谁的'),
+               # the added cell Q2 (README "附加格 Q2"; not one of the four main comparisons)
+               ('Q2', 'Q', '只差交接时参考重新走位'), ('Q2', '第2级', '只差靠近路径是谁的（箱子被模型推过、参考重新走位）')]
 GATE_PP, GATE_P = 25., .01
 MOVED_M = .01
 
 # experiment 2's naming of reference commands, extended to the two cells (README: drop timing labels only)
-F.OWNED.update({'P': ('stance', 'approach'), 'Q': ('stance', 'hands', 'grip')})
+F.OWNED.update({'P': ('stance', 'approach'), 'Q': ('stance', 'hands', 'grip'), 'Q2': ('stance', 'hands', 'grip', 'regrasp')})
 F.QUEUE_NAMES['grasp_after_close'] = ['合手', '往里压', '抬起', '往身体收', '后退']
+F.QUEUE_NAMES['rewalk'] = ['重新走位']
+F.QUEUE_NAMES['grasp_after_rewalk'] = ['靠近路径（重新走位后）']*3+['合手', '往里压', '抬起', '往身体收', '后退']
 
 
 def lines(path):
@@ -64,6 +68,7 @@ def handover_time(episode, name):
     model = [c for c in episode['commands'] if src[c['index']] == 'model']
     if name in ('P', '第2级'):
         return model[0]['time'] if model else None
+    # Q, Q2, 第1级
     closing = [c for c in model if F.is_hand(c, 'close')]
     return closing[0]['time'] if closing else None
 
@@ -135,7 +140,7 @@ def handover(run, name):
     episode = load(run)
     t = handover_time(episode, name)
     out = {'time': t, 'never_closed': None, 'ending': F.ending(episode.get('summary'))}
-    if name == 'Q':
+    if name in ('Q', 'Q2'):
         out['never_closed'] = t is None
     if t is None:
         return out
@@ -146,8 +151,12 @@ def handover(run, name):
     out.update({'gap_m': F.gap(s), 'left_n': left, 'right_n': right,
                 'box_moved_m': float(np.linalg.norm(np.subtract(b['position'], b0['position']))) if b and b0 else None,
                 'wrists_vs_box': wrists_vs_box(s)})
-    if name == 'Q':
+    if name in ('Q', 'Q2'):
         out['reference_after'] = reference_after(episode, t)
+    if name == 'Q2':
+        walks = [e for e in episode.get('ladder') or [] if e.get('event') == 're-walk done']
+        out['rewalk_commands'] = walks[0]['walks'] if walks else None
+        out['rewalk_pelvis_m'] = walks[0].get('pelvis_moved_m') if walks else None
     if name == 'P':
         out['before_close'] = model_moves_before_close(episode, t)
     return out
@@ -180,8 +189,9 @@ def pct(k, n):
 
 def main_table(cells):
     out = ['| 格 | 靠近路径（接触前） | 合手以后（接触后） | 截在宣布完成处（主读数） | 带 6 s 空跑 | 数据 |', '|---|---|---|---|---|---|']
-    who = {'第1级': ('模型', '模型'), 'P': ('参考', '模型'), 'Q': ('模型', '参考'), '第2级': ('参考', '参考')}
-    for name in ('第1级', 'P', 'Q', '第2级'):
+    who = {'第1级': ('模型', '模型'), 'P': ('参考', '模型'), 'Q': ('模型', '参考'), '第2级': ('参考', '参考'),
+           'Q2': ('模型（交接时参考重新走位）', '参考')}
+    for name in ('第1级', 'P', 'Q', '第2级', 'Q2'):
         if name in COMMITTED:
             n, data = 30, '实验 5 已提交的逐回合表（12-10，T2M-PLUS）'
         elif name in cells:
@@ -198,7 +208,7 @@ def compare_table(cells):
            '|---|---|---|---|---|---|---|---|---|']
     result = {}
     for a, b, what in COMPARISONS:
-        if a not in cells:
+        if a not in cells or (b not in cells and b not in COMMITTED):
             continue
         keys = sorted(cells[a])
         for reading, title in (('cut', '截在宣布完成处（主）'), ('tail', '带 6 s 空跑（并列）')):
@@ -240,6 +250,18 @@ def verdict(result, which):
     return text.rstrip('。')+('；'+'；'.join(rest) if rest else '')+'。'
 
 
+def verdict_q2(result, which):
+    """README "附加格 Q2" (written before running): Q2 against Q and against step 2, from the gate only."""
+    a, b = result.get(('Q2', 'Q', which)), result.get(('Q2', '第2级', which))
+    if a is None or b is None:
+        return 'Q 或 Q2 没跑齐，不读。'
+    first = ('重新走位补回了过门槛的一截（Q2 高于 Q）' if a['passed'] and a['diff_pp'] > 0 else
+             'Q2 低于 Q 且过门槛（重新走位反而更差）' if a['passed'] else 'Q2 和 Q 之间没测出差别（说明不了重新走位有没有用）')
+    second = ('Q2 仍比第 2 级低且过门槛：箱子被模型推过以后，重新走位也补不回全部' if b['passed'] and b['diff_pp'] < 0 else
+              'Q2 和第 2 级之间没测出差别（不写“一样”）' if not b['passed'] else 'Q2 高于第 2 级且过门槛')
+    return f'{first}；{second}。'
+
+
 def fmt(x, d):
     return '—' if x is None else f'{x:.{d}f}'
 
@@ -254,7 +276,7 @@ def handover_table(cells):
                                                    f"{s*max(h[key] for h in hs):.{3 if s == 1. and key == 'gap_m' else 1}f}）")
         moved = sum(1 for h in hs if (h['box_moved_m'] or 0) > MOVED_M)
         never = [k for k, r in rows.items() if r['handover'].get('never_closed')]
-        never_text = '—' if name != 'Q' else f"{len(never)}" + (f"（{'、'.join(never)}）" if never else '')
+        never_text = '—' if name not in ('Q', 'Q2') else f"{len(never)}" + (f"（{'、'.join(never)}）" if never else '')
         out.append(f"| {name} | {len(hs)}/{len(rows)} | {med('gap_m')} | {med('left_n')} | {med('right_n')} "
                    f"| {med('box_moved_m', 100.)} | {moved} | {never_text} |")
     return out+['']
@@ -276,9 +298,9 @@ def wrist_table(cells):
     return out+['']
 
 
-def q_after_table(cells):
-    """Q: the reference's refused commands after the hand-over, apart from 'closed but not held' (README)."""
-    rows = cells.get('Q')
+def q_after_table(cells, name='Q'):
+    """Q (and Q2): the reference's refused commands after the hand-over, apart from 'closed but not held' (README)."""
+    rows = cells.get(name)
     if not rows:
         return []
     closed = {k: r for k, r in rows.items() if not r['handover'].get('never_closed') and r['handover'].get('reference_after')}
@@ -310,7 +332,7 @@ def p_before_table(cells):
 
 
 def episode_table(cells):
-    names = [n for n in ('第1级', 'P', 'Q', '第2级') if n in cells or n in COMMITTED]
+    names = [n for n in ('第1级', 'P', 'Q', 'Q2', '第2级') if n in cells or n in COMMITTED]
     head = ' | '.join(f'{n} 截断 / 空跑' for n in names)
     out = [f'| 回合 | {head} | P 交接：间距 m / 左 N / 右 N / 箱子移动 cm | Q 交接：同左 |', '|---'*(len(names)+3)+'|']
     for k in KEYS:
@@ -347,14 +369,25 @@ def main():
                     text.append(f'**{name} {reading} 重判和已提交的表不一致**：只重判成功 {sorted(got-COMMITTED[name][reading])}，'
                                 f'只表里成功 {sorted(COMMITTED[name][reading]-got)}（比较用已提交的表）')
     text += ['### 2×2 成功（冻结的判定程序）', ''] + main_table(cells)
-    cmp_cells = {k: v for k, v in cells.items() if k in ('P', 'Q')}
+    cmp_cells = {k: v for k, v in cells.items() if k in ('P', 'Q', 'Q2')}
     table, result = compare_table(cmp_cells)
     text += ['### 四条配对比较（30 个配对回合）', ''] + table
     text += ['### 读法（按开跑前写定的规则机械生成）', '', f"- 截在宣布完成处（主）：{verdict(result, 'cut')}",
-             f"- 带 6 s 空跑（并列）：{verdict(result, 'tail')}", '']
+             f"- 带 6 s 空跑（并列）：{verdict(result, 'tail')}",
+             f"- 附加格 Q2，截在宣布完成处：{verdict_q2(result, 'cut')}",
+             f"- 附加格 Q2，带 6 s 空跑：{verdict_q2(result, 'tail')}", '']
     text += ['### 交接那一刻', ''] + handover_table(cells)
     text += ['### 交接那一刻：两手腕相对箱子', ''] + wrist_table(cells)
     text += ['### Q：参考接手以后被拒收的指令', ''] + q_after_table(cells)
+    if 'Q2' in cells:
+        handed = {k: r['handover'] for k, r in cells['Q2'].items() if r['handover'].get('time') is not None}
+        walked = {k: h.get('rewalk_commands') for k, h in handed.items()}
+        moved = {k: h.get('rewalk_pelvis_m') or 0. for k, h in handed.items()}
+        listed = '、'.join(f"{k} {v} 条 / {100*moved[k]:.0f} cm" for k, v in sorted(walked.items()) if v) or '无'
+        text += ['### Q2：重新走位和参考接手以后被拒收的指令', '',
+                 f"- 交接以后参考重新走了位（发过走或转）的回合：{sum(bool(v) for v in walked.values())}/{len(walked)}；"
+                 f"站位在容差内、没走的：{sum(v == 0 for v in walked.values())}；"
+                 f"走了位的回合（走/转指令条数 / 骨盆移动）：{listed}。"] + q_after_table(cells, 'Q2')
     text += ['### P：模型合手之前有没有挪开参考摆好的手', ''] + p_before_table(cells)
     text += ['### 漏斗（累积通过数）', ''] + F.funnel_table(cells)
     text += ['### 结束方式和观察时间', ''] + F.ending_table(cells)

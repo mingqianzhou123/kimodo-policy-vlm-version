@@ -29,6 +29,8 @@ event with the moment the model got (P) or gave up (Q) the hands.
 import sys
 from pathlib import Path
 
+import numpy as np
+
 HERE = Path(__file__).resolve().parent
 PILOTS2 = HERE.parents[1]/'pilot_experiments2'
 for _p in (PILOTS2/'experiment3', PILOTS2/'experiment4'):
@@ -36,14 +38,19 @@ for _p in (PILOTS2/'experiment3', PILOTS2/'experiment4'):
         sys.path.insert(0, str(_p))
 from exp4_ladder import GRASP_TAGS, PLACE_TAGS, STANCE, LadderCommander, obj  # noqa: E402
 
-CELLS = ('P', 'Q')
-BASE_STEP = {'P': 1, 'Q': 2}          # the ladder step each cell is built on
+CELLS = ('P', 'Q', 'Q2')
+BASE_STEP = {'P': 1, 'Q': 2, 'Q2': 2}          # the ladder step each cell is built on
 APPROACH = 3                          # via, over, pre: the first three items of the reference's grasp queue
 P_GRASP = [('approach', None)]*APPROACH+GRASP_TAGS[APPROACH:]
 Q_APPROACH = [('approach', None), ('approach', None), ('approach', 'close_sent')]
 #            close (both hands)  squeeze           lift              tuck               back
 Q_GRIP = [('grip', None), ('hands', None), ('hands', None), ('stance', None), ('stance', None)]
-REFERENCE_KINDS = {'P': ('stance', 'approach'), 'Q': ('stance', 'hands', 'grip')}
+REFERENCE_KINDS = {'P': ('stance', 'approach'), 'Q': ('stance', 'hands', 'grip'),
+                   'Q2': ('stance', 'hands', 'grip', 'regrasp')}
+# Q2 (added after Q's two development episodes, README "附加格 Q2"): at the model's first close (not executed) the
+# reference does its whole grasp again from the start, for the box where it is now: the walk to its grasp stance (no
+# walk when already within its tolerance), its approach (via, over, pre; kind 'regrasp'), close, squeeze, lift, tuck;
+# then as step 2. Nothing of the model's hand pose is kept.
 
 NOTES = {
     'P': ('In this run part of the work is done for you. Walking, turning, pelvis height and torso lean are not yours, '
@@ -59,6 +66,7 @@ NOTES = {
           'back. walk, turn, pelvis_height and torso_pitch commands are not executed, and from your first closing hand '
           'command on neither are hand_pose commands. You give the hand_pose and hand commands, and done.'),
 }
+NOTES['Q2'] = NOTES['Q']      # the re-walk is the system's own motion; the model is told what it is told in Q
 REASONS = {
     'stance': 'walking, turning, pelvis height and torso lean are done by the system in this run; you give hand_pose, '
               'hand and done',
@@ -84,6 +92,7 @@ class CrossoverCommander(LadderCommander):
         self.cell = cell
         self.close_sent = False        # Q: the model has sent its first closing hand command
         self.handover = None           # the moment the hands changed owner (README: readouts at the hand-over)
+        self.rewalk = None             # Q2: None before the close; then the number of walk / turn commands of the re-walk
 
     # ---- the reference's queue, tagged ----------------------------------------------------------
     def refill(self, observation):
@@ -99,15 +108,23 @@ class CrossoverCommander(LadderCommander):
         if s.stage == 'grasp' and before in ('start', 'approach'):
             if len(items) != len(GRASP_TAGS):
                 raise RuntimeError(f'The reference grasp queue has {len(items)} items, the ladder knows {len(GRASP_TAGS)}')
+            stage = s.stage
             if self.cell == 'P':
                 tags = P_GRASP
-            else:       # Q: only the approach is queued; the rest is planned again at the model's close (regrip)
+            elif self.rewalk is not None:      # Q2 after its re-walk: the whole grasp for the box where it is now
+                tags, stage = [('regrasp', None)]*APPROACH+Q_GRIP, 'grasp_after_rewalk'
+                moved = np.subtract(observation['robot']['pelvis'][:2], self.rewalk_from)
+                self.log('re-walk done', walks=self.rewalk, pelvis_moved_m=float(np.linalg.norm(moved)),
+                         time=observation.get('time_s'))
+            else:       # Q, Q2: only the approach is queued; the rest is planned again at the model's close
                 tags, items = Q_APPROACH, items[:APPROACH]
-            stage = s.stage
         elif s.stage == 'place' and before != 'place':
             tags, stage = PLACE_TAGS, s.stage
         elif s.stage in ('approach', 'carry'):
             tags, stage = [('stance', None)]*len(items), s.stage
+            if self.rewalk is not None and s.stage == 'approach':
+                self.rewalk += len(items)
+                stage = 'rewalk'
         else:
             raise RuntimeError(f'Unexpected reference stage {before} -> {s.stage} with {len(items)} items')
         if len(tags) != len(items):
@@ -129,6 +146,14 @@ class CrossoverCommander(LadderCommander):
         self.queue = [(kind, cond, item) for (kind, cond), item in zip(Q_GRIP, items[APPROACH:])]
         self.log('reference plan', stage='grasp_after_close', items=[k for k, _, _ in self.queue],
                  time=observation.get('time_s'))
+
+    def restance(self, observation):
+        """Q2: the reference's walk to its grasp stance again, for the box where it is now (its plan_box from the
+        approach stage, tries reset); the grasp follows when it has nothing more to walk (refill)."""
+        s = self.script
+        s.stage, s.tries, s.queue = 'approach', 0, []
+        self.rewalk, self.rewalk_from = 0, list(observation['robot']['pelvis'][:2])
+        self.log('re-walk', time=observation.get('time_s'))
 
     def reference_owns(self, kind):
         return kind in REFERENCE_KINDS[self.cell]
@@ -161,11 +186,11 @@ class CrossoverCommander(LadderCommander):
         if command is not None:
             if command['type'] in STANCE:
                 record['not_executed'] = REASONS['stance']
-            elif self.cell == 'Q' and not self.close_sent and closes(command):
+            elif self.cell in ('Q', 'Q2') and not self.close_sent and closes(command):
                 record['not_executed'] = REASONS['close']
                 self.close_sent = True
                 self.mark_handover(observation, 'model closes: reference grips from here')
-            elif self.cell == 'Q' and self.close_sent and command['type'] == 'hand_pose':
+            elif self.cell in ('Q', 'Q2') and self.close_sent and command['type'] == 'hand_pose':
                 record['not_executed'] = REASONS['after']
         self.last_source = 'model'
         return record
@@ -184,7 +209,10 @@ class CrossoverCommander(LadderCommander):
             self.log('model segment done', cond=cond, time=observation.get('time_s'))
             self.queue, self.segment = self.queue[self.segment['length']:], None
             if cond == 'close_sent' and not self.stopped:
-                self.regrip(observation)
+                if self.cell == 'Q2':
+                    self.restance(observation)
+                else:
+                    self.regrip(observation)
         while self.segment is None:
             if not self.queue and not self.refill(observation):
                 self.segment = {'cond': None, 'length': 0}

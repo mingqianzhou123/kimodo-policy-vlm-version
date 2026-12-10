@@ -25,6 +25,18 @@
     "name": "hitch"
    },
    "_about": "Cell Q: ladder step 2 with the approach given by the model (hand_pose allowed) until its first closing hand command, which is not executed; the reference then plans its grasp again for that moment and runs it from the close on, and the place is step 2's."
+  },
+  "cross_q2_codex": {
+   "kind": "ladder",
+   "file": "exp4_crossover.py",
+   "cell": "Q2",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Added cell Q2 (README '附加格 Q2', after Q's two development episodes): cell Q, except that at the model's first closing hand command (not executed) the reference does its whole grasp again from the start for the box where it is now: walk to its grasp stance (none when within tolerance), via, over, pre, close, squeeze, lift, tuck; then as step 2. Not one of the four main comparisons."
   }
  }
 }
