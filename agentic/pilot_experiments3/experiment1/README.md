@@ -1,6 +1,6 @@
 # 第三批 实验 1：写程序 C、D 两格的练前初稿（P&PBox，HEFT + 运动学规划器）
 
-状态（2026-12-11）：设计写定、代码和测试写好，**还没有跑任何回合**。等总控通知 T2M-PLUS-2 空出来再跑。评测时不调用任何模型。
+状态（2026-12-11 03:25）：设计写定（b0a68bd，00:40），代码和测试写好，**还没有跑任何回合**。实验 5 的 C 格成品已判（0cd3fec，03:16，在本设计之后），开跑前在 Mac 上的核对见下面一节；D 格成品还在跑。C-v0 等总控通知 T2M-PLUS-2 空出来就跑，D-v0 等 D 格判完。评测时不调用任何模型。
 
 ## 问的是什么、为什么加
 
@@ -38,13 +38,13 @@
 - 命令（每格一条）：
 
 ```
-python agentic/pilot_experiments2/experiment3/exp3_run.py --task pp_box --commander program_c_v0 --tag <标签> \
-    --gpus 0 0 1 1 --episodes <30 个的清单> --formal --steps 7000 \
-    --config agentic/pilot_experiments3/experiment1/p3e1_harness.json --prefix p3e1 \
-    -- --after-success-steps 1500 --done-tail-s 6 --gpu-min-free-mib 16384
+python agentic/pilot_experiments2/experiment3/exp3_run.py --config agentic/pilot_experiments3/experiment1/p3e1_harness.json \
+    --prefix p3e1 --task pp_box --commander program_c_v0 --tag <标签> --steps 7000 --gpus 0 0 1 1 \
+    --episodes /root/workspace/humanoidVLA/_local/runs/exp3eval-pp_box-episodes-sub30.json --formal \
+    -- --tracker heft --after-success-steps 1500 --gpu-min-free-mib 16384 --done-tail-s 6
 ```
 
-  其余选项（`--tracker heft` 等）照实验 5 四格当时的命令逐项抄；开跑前从实验 5 的启动记录（`*.launch.log` 或它的驱动脚本）核对一遍，写进结果。第一个回合开始后核对它的 `loop/program.py` 的 sha256 等于上表。
+  除 `--config`、`--prefix`、`--commander`、`--tag` 外，逐项照抄实验 5 C 格的命令（C 格文本包里 `exp5-program.log` 01:50:03 那一行）。第一个回合开始后核对它的 `loop/program.py` 的 sha256 等于上表。
 
 ## 读数（开跑前写定，和实验 5 四格同一套）
 
@@ -95,6 +95,17 @@ python agentic/pilot_experiments2/experiment3/exp3_run.py --task pp_box --comman
 - 初稿 v0 在练习的第 1 回合（90003）里已经跑过一次（结果给过 Codex），这不影响它在评测的 30 个上的表现，但写明。
 - 评测和实验 5 四格不是同一时间跑的；代码是实验 5 的运行器加一个默认关闭的选项（提交号写进结果），机器同是 T2M-PLUS-2。
 - 程序拿不到头部相机的图（和实验 5 四格一样）。
+
+## 开跑前在 Mac 上的核对（2026-12-11 03:20 前后，C 格成品结果出来之后）
+
+只在 Mac 上做，没上任何开发机。
+
+- 实验 5 提交了 C 格成品的读数（0cd3fec）：两种读法都是 11/30，逐回合成功是 g0r00、g0r01、g0r02、g0r04、g1r02、g1r04、g1r06、g1r07、g1r08、g1r09、g2r07。主 1 的配对用这张表。
+- C 格的文本包（Mac 只读备份 `_local/backups/exp5-bundles-20261210/exp5-program-c-20261211-0314.tar.gz`）的 sha256 是 742e0f5b406515676a1ecc918457fe48e960cdcd3c21dd4cd356d017c2d08e28，和实验 5 记录的一致。解到临时目录后，包里的 `c/versions/v0.py` 和 `c/versions/v8.py` 的 sha256 和上表一致。
+- 用本文件夹的 `p3e1_analysis.py` 判包里的 30 个 C 格运行文件夹，结果和实验 5 记录完全一样：11/30（两种读法），Arena 15、拿起 26、进入放置 15；24 个宣布完成、5 个 Arena 结束、1 个用完 40 条。逐回合名单的对账也通过。所以本实验的判法和实验 5 的一致。
+- 新选项载入的确实是初稿：按 `p3e1_harness.json` 的 `program_c_v0` 条目建运行器，指向包里的程序文件夹，载入的是 `c/versions/v0.py`，写进 `loop/program.py` 的 sha256 等于 7375a547…。再把练习第 1 回合（90003，跑的就是 v0）记下的 10 次观测按原顺序喂回去（含当时传给程序的报错），10 次的指令和记录完全一致（数值差在 1e-9 以内；第一条走路指令末位差一位，是 Mac 和机器上浮点运算的差别）。
+- v0 和 v8 差在哪（只作描述）：v8 是大改，311 行变 451 行（加 347 行、删 207 行）；顶层函数从 9 个变成 17 个，新加的有 `choose_side`、`pick_spot`、`park`、`grasp`、`tuck`、`pitch` 等，`issue` 多了一个失败时转去哪一步的参数（只看了函数名和参数，没有逐行比）。
+- 运行命令照 C 格文本包里实验 5 的那一行抄（见上面“怎么跑”）；C 格当时用的代码是 7b19594，本实验的代码相对它只多了上面说的一个默认关闭选项和本文件夹的文件。
 
 ## 结果
 
