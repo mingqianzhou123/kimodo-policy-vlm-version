@@ -2,6 +2,7 @@
 world (no simulator, no model)."""
 import copy
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -176,3 +177,12 @@ def test_analysis_helpers():
     assert an.first_reach_moved(steps, close) == (pytest.approx(.015), True)
     half = [{'kind': 'start', 'time': 0.5, 'command': {'type': 'hand', 'left': 'close'}}]
     assert an.first_reach_moved(steps, half) == (pytest.approx(.2), False)
+    # box faces vs the robot's heading, folded to 0-45 deg (a box looks the same every 90 deg)
+    assert [an.fold90(d) for d in (0, 37.3, 50, 90, -10, 135)] == pytest.approx([0, 37.3, 40, 0, 10, 45])
+    q = lambda deg: [math.cos(math.radians(deg)/2), 0, 0, math.sin(math.radians(deg)/2)]
+    assert an.yaw_deg(q(-29.7)) == pytest.approx(-29.7)
+    turn = [{'time': 0., 'root_quat': q(0), 'objects': [{'name': 'box', 'position': [0, 0, 0], 'quat_wxyz': q(-29.7)}]},
+            {'time': 1., 'root_quat': q(-28.8), 'objects': [{'name': 'box', 'position': [0, 0, 0], 'yaw_deg': -29.7}]},
+            {'time': 3., 'root_quat': q(60), 'objects': [{'name': 'box', 'position': [0, 0, 0], 'yaw_deg': -29.7}]}]
+    assert an.box_vs_heading(turn, close) == (pytest.approx(29.7), pytest.approx(.9))
+    assert an.box_vs_heading(turn, half) == (pytest.approx(29.7), None)

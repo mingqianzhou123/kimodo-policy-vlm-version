@@ -13,6 +13,7 @@ the episodes they share (exact McNemar; threshold >= 25 percentage points and p 
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import sys
@@ -62,6 +63,33 @@ def first_reach_moved(steps, commands):
     return (max(moved) if moved else 0.), t is not None
 
 
+def yaw_deg(quat_wxyz):
+    w, x, y, z = quat_wxyz
+    return math.degrees(math.atan2(2*(w*z+x*y), 1-2*(y*y+z*z)))
+
+
+def fold90(deg):
+    """Angle between a line at ``deg`` and the nearer of a box's two face directions, in [0, 45]."""
+    d = deg % 90.
+    return min(d, 90.-d)
+
+
+def box_vs_heading(steps, commands):
+    """How far the box's faces are turned from the robot's heading (deg, 0-45): at the first logged step (the layout),
+    and at the start of the first command closing both hands (the grasp; None if the hands never closed). The hands'
+    line is square to the heading, so 0 means the palms face two sides of the box and 45 means they meet its edges."""
+    def at(s):
+        box = next((o for o in s.get('objects') or [] if o['name'] == 'box'), None)
+        if box is None or s.get('root_quat') is None:
+            return None
+        b = box['yaw_deg'] if box.get('yaw_deg') is not None else yaw_deg(box['quat_wxyz'])
+        return fold90(b-yaw_deg(s['root_quat']))
+    start = next((a for a in map(at, steps) if a is not None), None)
+    t = first_close_time(commands)
+    before = [s for s in steps if t is not None and s['time'] <= t+1e-9]
+    return start, (at(before[-1]) if before else None)
+
+
 def arena_first(steps, start_time):
     t = next((s['time'] for s in steps if s.get('arena_success')), None)
     return None if t is None else round(t-(start_time or 0.), 3)
@@ -83,6 +111,7 @@ def judge_run(run, tools):
     lifted, reached = staged(episode, tools['lifted_m'])
     commands = lines(run/'loop'/'commands.jsonl')
     moved, closed = first_reach_moved(episode['steps'], commands)
+    turned_start, turned_close = box_vs_heading(episode['steps'], commands)
     meta = json.loads((run/'loop'/'meta.json').read_text()) if (run/'loop'/'meta.json').exists() else {}
     offset = json.loads((run/'loop'/'p3e3_offset.json').read_text()) if (run/'loop'/'p3e3_offset.json').exists() else None
     refused = [{'index': c['index'], 'type': c['type'], 'time': c['time'], 'error': str(c.get('error', ''))[:200]}
@@ -94,7 +123,8 @@ def judge_run(run, tools):
             'planner_refused': len(refused), 'refused': refused, 'commands': u['commands'], 'end_reason': u['end_reason'],
             'arena_first_success_s': arena_first(episode['steps'], meta.get('start_time')),
             'arena_first_success_sim_s': next((s['time'] for s in episode['steps'] if s.get('arena_success')), None),
-            'first_reach_box_moved_m': moved, 'closed_on_box': closed, 'offset': offset}
+            'first_reach_box_moved_m': moved, 'closed_on_box': closed,
+            'box_vs_heading_start_deg': turned_start, 'box_vs_heading_close_deg': turned_close, 'offset': offset}
 
 
 def judge_cell(pattern):
@@ -152,8 +182,11 @@ def tables(cells, keys):
 def per_episode(cells, keys):
     old = old_times()
     names = list(cells)
-    head = '| 回合 | ' + ' | '.join(f'{n} 成败 / 环 / Arena 首次成功 s / 伸手前箱动 cm / 拒收' for n in names) + ' | 旧记录 Arena 首次成功 s |'
-    rows = [head, '|' + '---|'*(len(names)+2)]
+    head = ('| 回合 | 开局箱子侧面和机器人朝向差 ° | '
+            + ' | '.join(f'{n} 成败 / 环 / Arena 首次成功 s / 伸手前箱动 cm / 拒收 / 合手时箱子侧面和朝向差 °' for n in names)
+            + ' | 旧记录 Arena 首次成功 s |')
+    rows = [head, '|' + '---|'*(len(names)+3)]
+    fmt = lambda x, f: '—' if x is None else format(x, f)
     for k in keys:
         cols = []
         for n in names:
@@ -162,8 +195,10 @@ def per_episode(cells, keys):
             moved, first = e['first_reach_box_moved_m'], e['arena_first_success_sim_s']
             cols.append(f"{'成' if e['success'] else '败'} / {'' if e['success'] else e['link']} / "
                         f"{'—' if first is None else f'{first:.1f}'} / "
-                        f"{'—' if moved is None else f'{100*moved:.1f}'} / {e['planner_refused']}")
-        rows.append(f'| {k} | ' + ' | '.join(cols) + f" | {old.get(k, '—')} |")
+                        f"{'—' if moved is None else f'{100*moved:.1f}'} / {e['planner_refused']} / "
+                        f"{fmt(e.get('box_vs_heading_close_deg'), '.1f')}")
+        start = cells[names[0]][k].get('box_vs_heading_start_deg')
+        rows.append(f"| {k} | {fmt(start, '.1f')} | " + ' | '.join(cols) + f" | {old.get(k, '—')} |")
     return rows+['']
 
 
