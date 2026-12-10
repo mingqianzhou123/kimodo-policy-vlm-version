@@ -1,0 +1,25 @@
+{
+ "_about": "Pilot batch 3, experiment 5 (README.md next to this file): experiment 3's harness plus one commander. Same tasks, budgets, limits, planner settings and judge thresholds as exp3_harness.json.",
+ "extends": "../../pilot_experiments2/experiment3/exp3_harness.json",
+ "commanders": {
+  "placed_hold": {
+   "kind": "scripted",
+   "file": "p3e5_placed.py",
+   "name": "PlacedHoldScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "stop_after": "hold",
+    "stance_closer_m": 0.08,
+    "min_clearance": true,
+    "place_by_walk": true,
+    "tuck_m": 0.1,
+    "place_depth_m": 0.35,
+    "place_clearance_m": 0.1,
+    "place_end_margin_m": 0.3
+   },
+   "_about": "scripted_hitch_hold's rule and options (the main line's grasp segment, which scripted_hitch_main2 shares up to the tuck), started placed at its stance: no turn or walk. Run with COMMAND_START_AT_STANCE={\"config\": <this file>, \"commander\": \"placed_hold\"} so the simulator puts the robot at the same stance (agentic/arena/stance_start.py). --tracker sonic|heft picks the controller; everything else is the same for both cells."
+  }
+ }
+}
