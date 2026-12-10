@@ -1,0 +1,7 @@
+{
+ "_about": "Experiment 6's success rule beside Arena's own: the hammer still in the basket some seconds after the right hand opens, both hands off it. New entries for DoubleDesk, the same numbers as P&PBox's placement rule (experiment3/exp3_thresholds.json place_hold_s, place_window_steps, place_hands_off_n, decided by the user 2026-11-28); that frozen file is not changed. Written before any DoubleDesk episode was run; not tuned on outcomes.",
+ "kept_hold_s": {"value": 5.0, "meaning": "This long after the first right-hand opening that follows a closing, the hammer must still count as in the basket (Arena's own check) with both hands off it."},
+ "kept_window_steps": {"value": 10, "meaning": "Arena's check (logged every 5 control steps) must hold on every logged sample within this many logged steps of that moment."},
+ "hands_off_n": {"value": 1.0, "meaning": "At that moment each hand presses the hammer with less than this (the hammer contact sensor's per-hand force)."},
+ "lifted_m": {"value": 0.10, "meaning": "Stage reading only (where a failure lies, not success): the hammer counts as lifted when its centre of mass is this much above where it lay at the first logged step, the right hand closed (the first batch's hammer criterion, experiment 1b)."}
+}

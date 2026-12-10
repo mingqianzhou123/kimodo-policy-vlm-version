@@ -1,0 +1,196 @@
+"""Experiment 6 (DoubleDesk) without the simulator: seeds, configuration, the reference's commands, the readings."""
+import json
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from exp6_check import readings, summarize, wilson
+from exp6_eval_episodes import FORMAL_REPEATS, official_episodes
+from exp6_scripted import DeskScript, LookScript, facing_yaw, near_edge
+from kimodo_vla.agent.commander import ScriptedCommander, load_config
+from kimodo_vla.agent.commands import validate
+
+HERE = Path(__file__).resolve().parent
+HARNESS = HERE/'exp6_harness.json'
+
+
+def region(name, low, high, **extra):
+    low, high = np.asarray(low, float), np.asarray(high, float)
+    return {'name': name, 'kind': 'region', 'min': low.tolist(), 'max': high.tolist(), 'center': ((low+high)/2).tolist(),
+            'size': (high-low).tolist(), **extra}
+
+
+def quat_yaw(deg):
+    r = np.radians(deg)/2
+    return [float(np.cos(r)), 0., 0., float(np.sin(r))]
+
+
+def observation(pelvis=(-3.7, -2.2), heading=0., hammer=(-2.9, -3.08, .7605), hammer_yaw=-90., wrist=None, last=None):
+    objects = [{'name': 'hammer', 'kind': 'object', 'position': list(hammer), 'link_position': list(hammer),
+                'quat_wxyz': quat_yaw(hammer_yaw), 'yaw_deg': hammer_yaw},
+               region('hammer_table', [-3.80, -3.69, 0.], [-1.33, -2.93, .7455]),
+               region('basket_table', [-3.80, -.60, 0.], [-1.33, .20, .745]),
+               region('basket', [-3.10, -.35, .745], [-2.50, .05, .915]),
+               region('basket_goal', [-3.10, -.35, .745], [-2.50, .05, .915])]
+    wrist = wrist or [pelvis[0]+.25, pelvis[1]-.2, .9]
+    w = {'position': list(wrist), 'palm': [0., 0., -1.], 'fingers': [1., 0., 0.]}
+    return {'robot': {'pelvis': [pelvis[0], pelvis[1], .78], 'heading_deg': heading, 'wrists': {'left': w, 'right': w}},
+            'objects': objects, 'last_command': last}
+
+
+def test_development_seeds_are_not_evaluation_episodes():
+    task = load_config(HARNESS)['tasks']['dd_basket']
+    seeds = set(task['dev_seeds'])|set(task['check_seeds'])
+    assert not set(task['dev_seeds'])&set(task['check_seeds'])
+    every = official_episodes()
+    assert len(every) == 60
+    assert not seeds & {e['group_seed'] for e in every}
+    assert not seeds & {e['episode_seed'] for e in every}
+
+
+def test_formal_episodes_fixed_by_rule():
+    chosen = official_episodes(FORMAL_REPEATS)
+    assert len(chosen) == 30
+    assert {(e['group_seed'], e['repeat_idx']) for e in chosen} == {(g, r) for g in (0, 1, 2) for r in range(10)}
+    assert all(e['task'] == 'dd_basket' for e in chosen)
+
+
+def test_harness_extends_experiment_3_without_changing_it():
+    config = load_config(HARNESS)
+    base = load_config(HERE.parents[1]/'pilot_experiments2'/'experiment3'/'exp3_harness.json')
+    assert set(base['tasks']) < set(config['tasks'])
+    for name, spec in base['commanders'].items():
+        assert {k: v for k, v in config['commanders'][name].items() if k != '_dir'} == {k: v for k, v in spec.items() if k != '_dir'}
+    assert config['budgets'] == base['budgets'] and config['limits'] == base['limits'] and config['planner'] == base['planner']
+    for name in ('look_dd', 'scripted_dd', 'scripted_dd_lift'):
+        spec = config['commanders'][name]
+        assert spec['close_amount'] == {'right': 0.6} and spec['planner'] == {'name': 'hitch'}
+        commander = ScriptedCommander.from_file(Path(spec['_dir'])/spec['file'], spec['name'],
+                                                {**spec.get('options', {}), 'task': 'dd_basket'}, config['limits'])
+        assert commander.script is not None
+
+
+def test_faces_the_hammer_table_then_walks_to_the_first_batch_stance():
+    script = DeskScript()
+    obs = observation()
+    assert facing_yaw(obs['objects'][1], obs['robot']['pelvis'][:2]) == pytest.approx(-90.)
+    first = script.next(obs)
+    assert first == {'type': 'turn', 'left_deg': pytest.approx(-90.)}
+    obs = observation(heading=-90.)
+    walk = script.next(obs)
+    assert walk['type'] == 'walk'
+    stance = script.stance(obs, -90.)
+    # facing -y: the near edge at y -2.93; the first batch's rule: the grasping wrist 0.25 m ahead of the pelvis, the
+    # pelvis never nearer the edge than 0.19 m, then 0.05 m back
+    assert near_edge(obs['objects'][1], -90.) == pytest.approx(2.93)
+    wrist_ahead = -script.grasp(obs, -90.)['grip'][1]-2.93
+    assert stance[1] == pytest.approx(-2.93-min(wrist_ahead-.25, -.19)+.05, abs=1e-6)
+    assert stance[1]-(-2.93) >= .24-1e-9
+    # the grip point 0.20 m to the robot's right (robot's left is +x when facing -y)
+    grip = script.grasp(obs, -90.)['grip_point']
+    assert grip[0]-stance[0] == pytest.approx(-.20, abs=1e-6)
+
+
+def test_grasp_route_is_right_hand_only_and_valid():
+    script = DeskScript()
+    script.next(observation())
+    stance = script.stance(observation(heading=-90.), -90.)
+    obs = observation(pelvis=stance, heading=-90.)
+    commands = []
+    for _ in range(8):
+        c = script.next(obs)
+        if c is None:
+            break
+        commands.append(c)
+    kinds = [c['type'] for c in commands]
+    assert kinds == ['hand', 'hand_pose', 'hand_pose', 'hand_pose', 'hand', 'hand_pose', 'hand_pose', 'walk']
+    assert commands[0] == {'type': 'hand', 'right': 'open'} and commands[4] == {'type': 'hand', 'right': 'close'}
+    for c in commands:
+        if c['type'] == 'hand_pose':
+            assert set(c['hands']) == {'right'}
+        validate(c, load_config(HARNESS)['limits'], pelvis=obs['robot']['pelvis'])
+    via, pre, grip, lift = (np.asarray(commands[i]['hands']['right']['position']) for i in (1, 2, 3, 6))
+    assert pre[2]-grip[2] == pytest.approx(.08) and lift[2]-grip[2] == pytest.approx(.20)
+    assert -via[1] <= 2.93+1e-6        # over the table's near edge (facing -y), not past it
+    assert commands[-1] == {'type': 'walk', 'forward_m': -.3, 'left_m': 0.}
+
+
+def test_lift_stage_stops_and_refused_reach_stops():
+    script = DeskScript(stop_after='lift')
+    script.next(observation())
+    stance = script.stance(observation(heading=-90.), -90.)
+    obs = observation(pelvis=stance, heading=-90.)
+    commands = [script.next(obs) for _ in range(9)]
+    assert commands[7]['type'] == 'hand_pose' and commands[7]['duration_s'] == 2.0 and commands[8] is None
+    refused = DeskScript()
+    assert refused.next(observation(last={'status': 'planner_refused', 'command': {'type': 'hand_pose'}})) is None
+
+
+def test_carry_turns_in_steps_then_stands_the_hammer_over_the_basket():
+    script = DeskScript()
+    script.stage = 'lifted'
+    obs = observation(pelvis=(-2.9, -2.4), heading=-90., hammer=(-2.9, -2.75, .96))
+    turn = script.next(obs)
+    assert turn['type'] == 'turn' and abs(turn['left_deg']) == pytest.approx(45.)   # 180 degrees, 45 at a time
+    obs = observation(pelvis=(-2.8, -2.4), heading=90., hammer=(-2.8, -2.05, .96))
+    walk = script.next(obs)
+    # hammer 0.35 m ahead of the pelvis; the basket centre at y -0.15 would want the pelvis at -0.50, but the pelvis
+    # stays 0.19 m short of the table's edge (y -0.60): -0.79; capped at 0.9 m per walk
+    assert walk['type'] == 'walk' and walk['forward_m'] == pytest.approx(.9) and abs(walk['left_m']) < 1e-6
+    obs = observation(pelvis=(-2.8, -.79), heading=90., hammer=(-2.8, -.44, .96), wrist=[-2.8, -.40, 1.])
+    place = script.next(obs)
+    assert place['type'] == 'hand_pose' and set(place['hands']) == {'right'}
+    # the wrist moves by the hammer's offset to (basket centre, rim + 0.06)
+    assert np.allclose(np.asarray(place['hands']['right']['position'])-[-2.8, -.40, 1.], [0., -.15+.44, .915+.06-.96])
+    assert script.next(obs) == {'type': 'hand', 'right': 'open'}
+
+
+def test_look_script_closes_and_opens_the_right_hand():
+    script, obs = LookScript(), observation()
+    kinds = [script.next(obs) for _ in range(6)]
+    assert [k and k['type'] for k in kinds] == ['walk', 'turn', 'turn', 'hand', 'hand', None]
+
+
+def write_run(tmp, steps, commands, success=True):
+    run = tmp/'p3e6dev-dd_basket-scripted_dd-t-s93000'
+    (run/'loop').mkdir(parents=True)
+    (run/'loop'/'steps.jsonl').write_text(''.join(json.dumps(s)+'\n' for s in steps))
+    (run/'loop'/'commands.jsonl').write_text(''.join(json.dumps(c)+'\n' for c in commands))
+    (run/'loop'/'scene.json').write_text(json.dumps({'objects': [region('basket_goal', [-3.1, -.35, .745], [-2.5, .05, .915])]}))
+    (run/'episode.json').write_text(json.dumps({'success': success, 'failure_reason': 'success' if success else 'timeout'}))
+    return run
+
+
+def test_readings_kept_and_stage(tmp_path):
+    steps = []
+    for i in range(1000):
+        t = i*.02
+        closed = 4. <= t < 10.
+        z = .76 if t < 5 else .96 if t < 10 else .80
+        xy = (-2.9, -3.0) if t < 7 else (-2.8, -.15)
+        steps.append({'time': t, 'hands_closed': [False, closed], 'objects': [{'name': 'hammer', 'position': [*xy, z]}],
+                      'hammer_contact': {'left_n': 0., 'right_n': 5. if closed else 0.}, 'fallen': False,
+                      **({'arena_success': t >= 9.} if i % 5 == 0 else {})})
+    commands = [{'kind': 'start', 'index': 0, 'type': 'hand', 'time': 4., 'command': {'type': 'hand', 'right': 'close'}},
+                {'kind': 'start', 'index': 1, 'type': 'hand', 'time': 10., 'command': {'type': 'hand', 'right': 'open'}}]
+    r = readings(write_run(tmp_path, steps, commands))
+    assert r['stage'] == 'kept' and r['kept'] is True
+    assert r['arena']['first_s'] == pytest.approx(9.) and r['arena']['held_then'] is True
+    assert r['lift_m'] == pytest.approx(.2)
+    assert summarize([r])['kept'][0] == 1
+
+
+def test_readings_dropped_on_the_way(tmp_path):
+    steps = [{'time': i*.02, 'hands_closed': [False, i*.02 >= 4.], 'fallen': False,
+              'objects': [{'name': 'hammer', 'position': [-2.9, -3.0, .96 if 5 <= i*.02 < 6 else .1 if i*.02 >= 6 else .76]}],
+              'hammer_contact': {'left_n': 0., 'right_n': 0.}, **({'arena_success': False} if i % 5 == 0 else {})}
+             for i in range(500)]
+    commands = [{'kind': 'start', 'index': 0, 'type': 'hand', 'time': 4., 'command': {'type': 'hand', 'right': 'close'}}]
+    r = readings(write_run(tmp_path, steps, commands, success=False))
+    assert r['stage'] == 'lifted' and r['kept'] is None and r['opened_s'] is None
+
+
+def test_wilson():
+    assert wilson(27, 30) == pytest.approx([.744, .965], abs=1e-3)
+    assert wilson(0, 0) is None

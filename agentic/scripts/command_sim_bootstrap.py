@@ -1,5 +1,6 @@
 """Command loop: the settled start without markers or audit, the task's contact reporting, and the
-loop's simulator hooks (``arena/command_loop.py``). COMMAND_TASK is pp_box, sit_sofa or vision_navi."""
+loop's simulator hooks (``arena/command_loop.py``). COMMAND_TASK is pp_box, sit_sofa, vision_navi or dd_basket
+(DoubleDesk, the hammer into the basket: the first batch's contact report on the hammer, ``arena/hammer_scene.py``)."""
 import os
 import runpy
 from pathlib import Path
@@ -15,6 +16,9 @@ def install_all():
     if task == 'pp_box':
         from arena.grasp_scene import install_grasp_scene
         install_grasp_scene()
+    elif task == 'dd_basket':
+        from arena.hammer_scene import install_hammer_scene
+        install_hammer_scene()
 
     def bridge():
         original()
