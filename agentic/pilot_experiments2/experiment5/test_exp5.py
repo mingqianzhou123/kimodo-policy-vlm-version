@@ -42,7 +42,7 @@ def test_config_extends_experiment_4():
     assert {k: v for k, v in config['commanders'].items() if k in base['commanders']} == base['commanders']
     new = {k: v for k, v in config['commanders'].items() if k not in base['commanders']}
     assert sorted(new) == ['codex_gpt', 'ladder1_codex', 'ladder2_codex', 'program_a', 'program_b', 'program_c', 'program_d',
-                           'reference_as_model', 'reference_as_model_table', 'reverse_check', 'reverse_check_table', 'reverse_codex', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
+                           'program_d2', 'reference_as_model', 'reference_as_model_table', 'reverse_check', 'reverse_check_table', 'reverse_codex', 'reverse_gem', 'reverse_q27', 'tool_check', 'tool_codex',
                            'tool_follower', 'tool_gem', 'tool_q27', 'vision_check', 'vision_codex']
     # the Codex entries: experiment 4's ladder steps and the tool arm with only the model swapped
     for k in (1, 2):
@@ -568,8 +568,8 @@ def test_program_cells_in_the_configuration(monkeypatch, tmp_path):
     from exp5_arms import make_commander
     config = load_config(CONFIG)
     cells = {k: v for k, v in config['commanders'].items() if k.startswith('program_')}
-    assert sorted(cells) == ['program_a', 'program_b', 'program_c', 'program_d']
-    assert [cells[f'program_{c}']['tool'] for c in 'abcd'] == [False, True, False, True]
+    assert sorted(cells) == ['program_a', 'program_b', 'program_c', 'program_d', 'program_d2']
+    assert [cells[f'program_{c}']['tool'] for c in ('a', 'b', 'c', 'd', 'd2')] == [False, True, False, True, True]
     write_program(tmp_path, 'def act(observation, error):\n    return None\n', 'c')
     monkeypatch.setenv('KVLA_EXP5_PROGRAMS', str(tmp_path))
     commander = make_commander(cells['program_c'], config, None, 'pp_box')
@@ -605,6 +605,14 @@ def test_write_program_interface(tmp_path, cell):
     assert 'THE ROBOT' in text and 'Reply with one JSON command' not in text and '{observation}' not in text
     assert (TOOL_NOTE in text) == (cell == 'b') and text.count('Sample observation') == (3 if cell == 'a' else 2)
     assert ('geometry_tool' in text.split('SAMPLE OBSERVATIONS')[1]) == (cell == 'b')
+
+
+def test_write_program_d2_prompt_is_d_prompt(tmp_path):
+    """Cell D generated a second time (d2) gets exactly D's prompt."""
+    import exp5_write_program as w
+    config = load_config(CONFIG)
+    run = fake_dev_run(tmp_path, True)
+    assert w.interface_text('d2', run, config) == w.interface_text('d', run, config)
 
 
 def test_write_program_summary_and_extraction(tmp_path):
