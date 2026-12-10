@@ -106,11 +106,21 @@ class DoorScript(ProbeScript):
     from the observation only; tuned on the development seeds only."""
 
     def __init__(self, task='open_door', line_m=0.55, past_m=0.8, walk_step_m=0.7, hold_s=1.0, retry_z=0.82,
-                 tuck=None, max_walks=4, lift_first=False, **probe):
+                 tuck=None, max_walks=4, lift_first=False, freeze_lever=False, **probe):
         super().__init__(task, **{'push_m': (), **probe})
         self.o.update(line_m=line_m, past_m=past_m, walk_step_m=walk_step_m, hold_s=hold_s, retry_z=retry_z,
-                      tuck=tuck, max_walks=max_walks, lift_first=lift_first)
+                      tuck=tuck, max_walks=max_walks, lift_first=lift_first, freeze_lever=freeze_lever)
+        self.frozen = None
         self.pressed, self.retried, self.through_walks, self.alt_tucks, self.opened = False, False, 0, [], False
+
+    def geometry(self, observation):
+        # freeze_lever: the lever as first seen (before the hand touches it). Read afresh, the lever moves with the
+        # leaf once the latch is open, and the lift-off target then follows it into the door (dev 94003, 94009).
+        if not self.o['freeze_lever']:
+            return super().geometry(observation)
+        if self.frozen is None:
+            self.frozen = super().geometry(observation)
+        return self.frozen
 
     def hinge(self, observation):
         joints = _obj(observation, 'door_state')

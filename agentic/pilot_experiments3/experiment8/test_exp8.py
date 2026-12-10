@@ -179,3 +179,21 @@ def test_door_script_tuck4_all_refused():
     types = [c['type'] for c in out]
     assert types[:9] == ['walk']+['hand_pose']*8 and 'hand' not in types and set(types[9:]) == {'walk'}
     assert obs['robot']['pelvis'][1] > 2.04+0.7
+
+
+def test_door_script_freezes_lever():
+    import copy, json, pathlib
+    from exp8_scripted import DoorScript
+    opts = json.loads((pathlib.Path(__file__).parent/'exp8_harness.json').read_text())['commanders']['door_ref_tuck5']['options']
+    obs = {'robot': {'pelvis': [-1.6, 0.2, 0.78], 'heading_deg': 90.},
+           'objects': [{'name': 'doorway', 'from': [-2.57, 2.04, 0], 'to': [-1.47, 2.04, 0], 'through': [0, 1, 0]},
+                       {'name': 'door_state', 'handle_link_pos': [-1.636, 1.937, 0.904], 'leaf_link_pos': [-2.502, 2.014, .8],
+                        'latch_unlocked': True,
+                        'handle_box_min': [-1.802, 1.873, 0.889], 'handle_box_max': [-1.621, 2.038, 0.915]}]}
+    s = DoorScript(**opts)
+    first = s.geometry(obs)[3].copy()
+    moved = copy.deepcopy(obs)
+    moved['objects'][1]['handle_box_min'][1] += 0.1
+    moved['objects'][1]['handle_link_pos'][1] += 0.1
+    assert (s.geometry(moved)[3] == first).all()
+    assert DoorScript(**{**opts, 'freeze_lever': False}).geometry(moved)[3][1] > first[1]+0.09

@@ -140,6 +140,28 @@
     "lift_first": true
    },
    "_about": "door_ref_tuck3 with more fallbacks: chest poses palm forward, palm down, and both 8 cm farther ahead and 3 cm wider; if none is reachable the hands stay open (arms at the sides); a refused walk opens the hands and does not count (dev seed 94003 with tuck3: both chest poses refused, the walks then refused). Development variant (dev seeds only)."
+  },
+  "door_ref_tuck5": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.7,
+    "max_walks": 4,
+    "forward_m": 0.38,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    },
+    "lift_first": true,
+    "freeze_lever": true
+   },
+   "_about": "door_ref_tuck4 with the lever position frozen at its first reading: read afresh it moves with the opening leaf, and the lift-off and chest-pose steps then start from a hand still on the lever (dev 94003 and 94009: every chest pose and walk refused). Final development candidate."
   }
  }
 }
