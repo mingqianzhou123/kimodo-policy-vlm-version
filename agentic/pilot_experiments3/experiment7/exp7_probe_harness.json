@@ -165,6 +165,60 @@
      0.45
     ]
    }
+  },
+  "reach_far_h045": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.45,
+    "pitches_deg": [
+     0
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.35,
+     0.4
+    ]
+   },
+   "_about": "Step 2 second round, option B's extra cells (coordinator 12-11): no stand, pelvis 0.45, no lean, box 0.35 / 0.40 m ahead of the feet, rungs down to 0.33 (does 0.405 arrive?)."
+  },
+  "reach_far_h050": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.5,
+    "pitches_deg": [
+     0
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.35,
+     0.4
+    ]
+   },
+   "_about": "Step 2 second round, option B's extra cells (coordinator 12-11): no stand, pelvis 0.50, no lean, box 0.35 / 0.40 m ahead of the feet, rungs down to 0.33 (does 0.405 arrive?)."
   }
  }
 }

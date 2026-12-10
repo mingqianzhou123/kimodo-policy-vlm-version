@@ -68,6 +68,13 @@ def command_attach(a):
     return {k:value(k) for k in ('grasp_face_gap_m','grasp_forward_m','grasp_height_m','box_size_m')}
 
 
+def low_box_spec(a):
+    """--low-box (and --low-box-side) as low_box.py's spec; without --low-box-side the same two keys as before."""
+    spec={'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]}
+    if a.low_box_side is not None:spec['stand_side_m']=a.low_box_side
+    return spec
+
+
 def parse_args(argv=None):
     p=argparse.ArgumentParser(description=__doc__,formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--run-id',required=True)
@@ -95,6 +102,10 @@ def parse_args(argv=None):
         '(third pilot batch, experiment 7): after Arena places the box, move it SHIFT_M toward the robot (-x) and set it '
         'on a fixed 0.30 m square stand whose top is STAND_TOP_M (0: on the floor) before the robot settles '
         '(agentic/arena/low_box.py). Default: off, the box stays where Arena put it')
+    p.add_argument('--low-box-side',type=float,metavar='SIDE_M',help='With --low-box (experiment 7, step 2 second round): '
+        'the stand is SIDE_M wide instead of 0.30 m (narrower than the 0.21 m box: the box overhangs it). Default: off, 0.30 m')
+    p.add_argument('--log-knees',action='store_true',help='With --command-loop (experiment 7): add both knee link positions '
+        'to every row of loop/steps.jsonl (knees_pos), to measure knee clearance. Default: off')
     p.add_argument('--log-feet',action='store_true',help='With --command-loop (third pilot batch, experiment 7): add both '
         'ankle-roll link positions to every row of loop/steps.jsonl (feet_pos), to see steps. Default: off')
     p.add_argument('--grasp-loop',action='store_true',help='Blocking grasp rounds on the box: latch its pose, wait, '
@@ -204,7 +215,8 @@ def parse_args(argv=None):
             if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
             from arena.low_box import check_spec
             if a.task!='pp_box':raise ValueError('--low-box moves the P&PBox box: --task pp_box')
-            check_spec({'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]})
+            check_spec(low_box_spec(a))
+        elif a.low_box_side is not None:raise ValueError('--low-box-side needs --low-box')
         if a.tracker not in TRACKERS:
             raise SystemExit(f'Tracker {a.tracker!r} is not wired into this launcher yet (wired: {sorted(TRACKERS)})')
         a.dynamics_profile=a.dynamics_profile or 'actuator'   # the aligned actuators of every walking and grasping run
@@ -344,7 +356,8 @@ def main():
     attach=command_attach(a) if a.command_loop else None
     if attach:env['COMMAND_ATTACH']=json.dumps(attach)
     if a.command_loop and a.log_feet:env['KVLA_LOG_FEET']='1'
-    if a.command_loop and a.low_box:env['KVLA_LOW_BOX']=json.dumps({'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]})
+    if a.command_loop and a.low_box:env['KVLA_LOW_BOX']=json.dumps(low_box_spec(a))
+    if a.command_loop and a.log_knees:env['KVLA_LOG_KNEES']='1'
     if a.command_loop and command_vision(a):env.update(COMMAND_VISION='1',ENABLE_DEPTH='1')
     if a.carry_goal:env['KVLA_GRASP_KEEP_RUNNING']='1'   # success no longer ends the episode
     if hammer:env['GRASP_TASK']='hammer'
@@ -496,7 +509,8 @@ def main():
         vlm_model=str(a.vlm_model) if a.vlm_model else None,attach_box=attach)
     if a.command_loop and a.done_tail_s:record['done_tail_s']=a.done_tail_s
     if a.command_loop and a.log_feet:record['log_feet']=True
-    if a.command_loop and a.low_box:record['low_box']={'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]}
+    if a.command_loop and a.low_box:record['low_box']=low_box_spec(a)
+    if a.command_loop and a.log_knees:record['log_knees']=True
     record['arena_sha256']={f:sha(arena/f) for f in (
         'action_provider/action_provider_sonic.py','action_provider/vla_robot_current_local_runtime_v3.py',
         'tasks/common_test_config/base_test/pp_box_sonic_test.yaml')+((TASKS[a.task][1],) if a.task!='pp_box' else ())}

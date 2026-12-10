@@ -3,7 +3,8 @@
 Arena places the box and the shelf as for any episode (its seeded reset, official evaluation episodes included);
 then, before the robot settles, this moves the box ``shift_m`` toward the robot (-x: the robot starts on the -x side of
 the table and faces +x), keeps its y and orientation, and sets its bottom on a square stand whose top is
-``stand_top_m`` (0: on the floor). The stand is a kinematic box added to the scene (collision on); nothing of
+``stand_top_m`` (0: on the floor), ``stand_side_m`` wide (default 0.30; narrower than the box leaves it overhanging).
+The stand is a kinematic box added to the scene (collision on); nothing of
 Arena's source, assets or configuration changes. Off unless ``KVLA_LOW_BOX`` is set
 (``run_oracle.py --low-box STAND_TOP_M SHIFT_M``). What was moved where goes to ``<run>/low-box.json``.
 
@@ -19,6 +20,7 @@ import numpy as np
 ENV = 'KVLA_LOW_BOX'
 STAND_KEY = 'low_stand'
 STAND_SIDE_M = .30     # a box turned 45 degrees reaches 0.148 m from its centre: fully on the stand
+STAND_SIDE_MIN_M = .05  # step 2, second round (coordinator 12-11): a 0.10 m column under the box, the box overhanging it
 DROP_M = .002          # the box bottom starts this far above the stand top (or the floor)
 TABLE_EDGE_X_M = -.641  # PackingTable near edge (grasp-loop.json scene.table_edge_x_m)
 
@@ -31,8 +33,8 @@ def check_spec(spec):
         raise ValueError(f'stand_top_m {top} outside [0, 0.60]')
     if not 0. <= shift <= 1.:
         raise ValueError(f'shift_m {shift} outside [0, 1]')
-    if not .22 <= side <= .60:
-        raise ValueError(f'stand_side_m {side} outside [0.22, 0.60]')
+    if not STAND_SIDE_MIN_M <= side <= .60:
+        raise ValueError(f'stand_side_m {side} outside [{STAND_SIDE_MIN_M}, 0.60]')
     return {'stand_top_m': top, 'shift_m': shift, 'stand_side_m': side}
 
 

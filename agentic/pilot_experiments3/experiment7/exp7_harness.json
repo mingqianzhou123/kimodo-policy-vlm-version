@@ -66,7 +66,33 @@
     "stand_height_m": 0.76,
     "hold_s": 2.4
    },
-   "_about": "Step 2's knee check (coordinator 12-11): walk to the low-pick stance as scripted_lowpick does, squat to 0.45 and hold 2.4 s, stand up to 0.76 and hold 2.4 s, done; no reach, hands stay open. Reads what else touches the stand or the box and whether the box moves. A scene check, not the reference."
+   "_about": "Step 2's knee check (coordinator 12-11): walk to the low-pick stance as scripted_lowpick does, squat to 0.45 and hold 2.4 s, stand up to 0.76 and hold 2.4 s, done; no reach, hands stay open. Reads what else touches the stand or the box and whether the box moves. A scene check, not the reference. Second round: run again with --low-box-side 0.10 and --log-knees."
+  },
+  "squat_at_stance_050": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatAtStance",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "stance_closer_m": 0.08,
+    "min_clearance": true,
+    "place_by_walk": true,
+    "tuck_m": 0.1,
+    "place_depth_m": 0.35,
+    "place_clearance_m": 0.1,
+    "place_end_margin_m": 0.3,
+    "true_shelf": true,
+    "carry_turn_max_deg": 45,
+    "loosen_before_open_m": 0.06,
+    "loosen_clear_m": 0.06,
+    "squat_height_m": 0.5,
+    "low_stance_m": 0.3,
+    "stand_height_m": 0.76,
+    "hold_s": 2.4
+   },
+   "_about": "Step 2 second round (coordinator 12-11): the same knee check with the pelvis at 0.50 instead of 0.45, run with --low-box-side 0.10 (the 0.10 m column) and --log-knees."
   }
  }
 }

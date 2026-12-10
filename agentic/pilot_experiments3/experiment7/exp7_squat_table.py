@@ -16,7 +16,7 @@ sys.path.insert(0, str(HERE.parents[2]))   # the repository root (kimodo_vla)
 GRASP = json.loads((HERE.parents[1]/'configs'/'grasp-loop.json').read_text())['policy']
 WRIST_ABOVE_CENTRE = GRASP['fist_centre_m']*np.sin(np.radians(GRASP['wrist_pitch_down_deg']))   # pre: wrist above box centre
 WRIST_BEHIND_CENTRE = GRASP['fist_centre_m']*np.cos(np.radians(GRASP['wrist_pitch_down_deg']))  # ... and behind it (square box)
-PROBE_BOX_Z, PROBE_AHEAD = (.555, .405, .33, .255, .18, .105), (.30, .45)   # = exp7_scripted.py
+PROBE_BOX_Z, PROBE_AHEAD = (.555, .405, .33, .255, .18, .105), (.30, .35, .40, .45)   # exp7_scripted.py + step 2's B cells
 ARRIVAL_M, ARRIVAL_DEG, DRIFT_M, CONTACT_N, STEP_M = .05, 20., .05, 5., .03
 
 
