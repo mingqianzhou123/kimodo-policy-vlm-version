@@ -156,7 +156,8 @@ def test_carry_turns_in_steps_then_stands_the_hammer_over_the_basket():
     assert place['type'] == 'hand_pose' and set(place['hands']) == {'right'}
     # the wrist moves by the hammer's offset to (basket centre, rim + 0.06)
     assert np.allclose(np.asarray(place['hands']['right']['position'])-[-2.8, -.40, 1.], [0., -.15+.44, .915+.06-.96])
-    assert script.next(obs) == {'type': 'hand', 'right': 'open'}
+    obs = observation(pelvis=(-2.8, -.79), heading=90., hammer=(-2.8, -.15, .975), wrist=[-2.8, -.11, 1.])
+    assert script.next(obs) == {'type': 'hand', 'right': 'open'}                     # over the centre: no extra step
     rest = [script.next(obs) for _ in range(12)]
     assert rest[0]['type'] == 'hand_pose'                                            # hand off
     assert rest[1:11] == [{'type': 'hand', 'right': 'open'}]*10                      # 6 s standing after release
@@ -190,6 +191,32 @@ def test_drop_point_is_inside_the_turned_basket_nearest_the_hammer():
     basket['oriented'] = {'center': [-2.8, -.15, .83], 'yaw_deg': 0., 'size': [.6, .4, .15]}
     inside = {**obs, 'objects': [{**o, 'position': [-2.75, -.12, .96]} if o['name'] == 'hammer' else o for o in obs['objects']]}
     assert np.allclose(script.drop_point(inside), [-2.75, -.12])      # already over the inner area: stays
+
+
+def test_steps_closer_once_when_the_hammer_is_not_inside_the_basket():
+    script = DeskScript()
+    # basket y -0.35..0.05 (axis-aligned), table edge y -0.60; the hammer stopped 1 cm short of the near wall (93009)
+    obs = observation(pelvis=(-2.8, -.90), heading=90., hammer=(-2.8, -.36, .975), wrist=[-2.8, -.32, 1.])
+    walk = script.step_closer(obs)
+    # the drop point is the basket's centre (no turned box): 0.21 m ahead, but the pelvis stays 0.12 m off the edge
+    assert walk == {'type': 'walk', 'forward_m': pytest.approx(.18), 'left_m': pytest.approx(0., abs=1e-9)}
+    again = script.over_basket_again(obs)
+    assert again['type'] == 'hand_pose'
+    assert script.step_closer(obs) is None                          # once only
+    # far enough inside: nothing
+    fresh = DeskScript()
+    assert fresh.step_closer(observation(pelvis=(-2.8, -.79), heading=90., hammer=(-2.8, -.20, .975))) is None
+    assert fresh.over_basket_again(observation()) is None
+    # a short shortfall still asks for the planner's smallest walk (0.08 m)
+    near = observation(pelvis=(-2.8, -.80), heading=90., hammer=(-2.8, -.16, .975))
+    basket = next(o for o in near['objects'] if o['name'] == 'basket')
+    basket['oriented'] = {'center': [-2.8, -.15, .83], 'yaw_deg': 0., 'size': [.6, .4, .15]}
+    near['objects'] = [{**o, 'position': [-2.8, -.31, .975]} if o['name'] == 'hammer' else o for o in near['objects']]
+    step = DeskScript().step_closer(near)                            # 4 cm inside; drop point 8 cm in from the wall
+    assert step['forward_m'] == pytest.approx(.08) and abs(step['left_m']) < 1e-9
+    # already at the table edge limit: no walk
+    tight = observation(pelvis=(-2.8, -.72), heading=90., hammer=(-2.8, -.36, .975))
+    assert DeskScript().step_closer(tight) is None
 
 
 def test_look_script_closes_and_opens_the_right_hand():
