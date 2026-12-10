@@ -1,0 +1,20 @@
+{
+ "_about": "Experiment 8 (OpenDoor) readings and thresholds, a new entry beside experiment 3's (exp3_thresholds.json and the frozen judges are not changed). Written before any formal episode; the reference is tuned on dev_seeds only. Read by exp8_judge.py from each run's episode.json and loop/steps.jsonl. Distances in metres, angles in degrees.",
+ "_status": "draft 2026-12-11, written before the formal run",
+ "main": {
+  "name": "arena_strict",
+  "meaning": "Arena's own verdict (episode.json success): compute_success_mask with the default strict rule = standing (root z >= 0.45, up-axis z >= 0.60) + latch unlocked + |leaf angle| >= 60 deg at one control step. No walking through required. The episode ends at the first such step (sim_eval_vla.py)."
+ },
+ "side": {
+  "legacy": "Arena's old rule, as the paper describes it: at some recorded step standing + |x_local| <= half_width_m + y_local > legacy_clearance_m (root past the doorway plane), from success_parts.legacy in loop/steps.jsonl (recorded every control step).",
+  "through": "Strict success and the root inside the doorway and past it by strict_clearance_m (|x_local| <= half_width_m and y_local > strict_clearance_m) at the same or any earlier recorded step. Because Arena ends the episode at the first strict success, a robot that opens the door before walking through cannot show this; it is listed, not the main reading.",
+  "fell": "The robot not standing (root z < 0.45 or up-axis z < 0.60) at any recorded step, or the loop's fallen flag.",
+  "unlocked": "The latch read unlocked at any recorded step (where the failures fall: not unlocked / unlocked but leaf below 60 deg / fell)."
+ },
+ "half_width_m": {"value": 0.55, "status": "fact", "meaning": "Arena OPEN_DOOR_SUCCESS_HALF_WIDTH default."},
+ "legacy_clearance_m": {"value": 0.02, "status": "fact", "meaning": "Arena legacy rule."},
+ "strict_clearance_m": {"value": 0.55, "status": "fact", "meaning": "Arena strict geometry (off by default in Arena)."},
+ "leaf_open_deg": {"value": 60.0, "status": "fact", "meaning": "Arena OPEN_DOOR_SUCCESS_LEAF_ANGLE_DEG default."},
+ "dev_gate": {"value": 8, "of": 10, "status": "set by the starting session", "meaning": "Strict successes on dev seeds 94000-94009 (one final candidate run on all ten) before the formal 30 are run once."},
+ "formal": {"episodes": "exp8_eval_episodes.FORMAL (official groups 0-2, repeats 0-9; 30 episodes)", "interval": "Wilson 95%", "runs": "once; an episode that did not play (start-up crash) is retried, a played one never"}
+}

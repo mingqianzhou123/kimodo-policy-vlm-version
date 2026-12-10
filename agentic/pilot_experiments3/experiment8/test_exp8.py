@@ -116,3 +116,18 @@ def test_door_script_tuck_validates():
             obs['robot']['pelvis'] = [obs['robot']['pelvis'][0]-c['left_m'], obs['robot']['pelvis'][1]+c['forward_m'], .78]
     assert out[:7] == ['walk']+['hand_pose']*4+['hand_pose', 'hand'] and set(out[7:]) == {'walk'}
     assert abs(obs['robot']['pelvis'][0]-(-2.502+0.65)) < 1e-6 and obs['robot']['pelvis'][1] > 2.04+0.7
+
+
+def test_judge_rows_and_wilson():
+    from exp8_judge import judge_rows, summary, wilson
+    part = dict(standing=True, x_local=0.1, y_local=-0.5, legacy=False)
+    row = lambda leaf, unl, **kw: {'door': {'leaf_deg': leaf, 'latch_unlocked': unl, 'success_parts': {**part, **kw}}}
+    a = judge_rows(True, [row(0, False), row(61, True, y_local=0.6, legacy=True)])
+    assert a['arena_strict'] and a['legacy'] and a['through'] and a['where'] == 'success' and a['max_leaf_deg'] == 61
+    b = judge_rows(False, [row(0, False), row(20, True)])
+    assert b['where'] == 'leaf_below_60' and not b['through']
+    c = judge_rows(False, [row(0, False, standing=False)])
+    assert c['where'] == 'fell' and c['fell']
+    assert summary([a, b, c])['arena_strict']['k'] == 1
+    lo, hi = wilson(27, 30)
+    assert abs(lo-0.744) < 0.002 and abs(hi-0.965) < 0.002
