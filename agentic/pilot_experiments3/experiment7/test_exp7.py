@@ -191,3 +191,31 @@ def test_harness_loads():
             'codex_gpt'} <= set(probe['commanders'])
     main = load_config(HERE/'exp7_harness.json')
     assert main['budgets']['max_commands'] == 40   # the probe's wider budget stays in the probe's file
+
+
+def low_observation(pelvis, box_z=.405):
+    rest = wrist_rotation('left', [0, -1, 0], [1, 0, 0])
+    wrists = {s: {'position': [pelvis[0]+.3, pelvis[1]+(.15 if s == 'left' else -.15), .45], 'palm': [0, -1 if s == 'left' else 1, 0],
+                  'fingers': [1, 0, 0]} for s in ('left', 'right')}
+    return {'time_s': 0., 'robot': {'pelvis': list(pelvis)+[.78], 'heading_deg': 0., 'torso_pitch_deg': 0., 'wrists': wrists},
+            'objects': [{'name': 'box', 'position': [-.95, -4.6, box_z], 'quat_wxyz': [1, 0, 0, 0], 'yaw_deg': 0.}],
+            'last_command': {'status': 'completed', 'command': {'type': 'walk'}}}
+
+
+def test_low_pick_reference_sequence():
+    options = json.loads((AGENTIC/'pilot_experiments2'/'experiment3'/'exp3_harness.json').read_text())['commanders']['scripted_hitch_main2']['options']
+    s = scripted.LowPickScript('pp_box', squat_height_m=.55, lean_deg=30., low_stance_m=.45, **options)
+    first = s.next(low_observation([-1.6, -5.0]))
+    assert first['type'] == 'walk' and first['forward_m'] == pytest.approx(.20) and first['left_m'] == pytest.approx(.40)
+    at = low_observation([-1.40, -4.6])
+    kinds = []
+    for _ in range(11):
+        c = s.next(at)
+        validate(c)
+        kinds.append(c['type'])
+        if c['type'] == 'hand_pose' and len(kinds) == 3:   # 'over': beside the box, above its grasp height
+            z = np.mean([h['position'][2] for h in c['hands'].values()])
+            assert z == pytest.approx(.405+table.WRIST_ABOVE_CENTRE+s.over_m, abs=1e-6)
+    assert kinds == ['pelvis_height', 'torso_pitch', 'hand_pose', 'hand_pose', 'hand', 'hand_pose', 'hand_pose',
+                     'torso_pitch', 'pelvis_height', 'hand_pose', 'walk']
+    assert s.stage == 'grasp'

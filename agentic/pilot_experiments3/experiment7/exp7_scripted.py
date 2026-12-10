@@ -141,3 +141,99 @@ class StandStill:
         t = float(observation['time_s'])
         self.start = t if self.start is None else self.start
         return dict(HOLD) if t-self.start < self.hold_s else None
+
+
+# ---- step 3: the reference for the low box ------------------------------------------------------------------------
+def _exp3_scripted():
+    """experiment 3's scripted module (the P&PBox reference), loaded by path: this file is itself loaded by path."""
+    import importlib.util
+    path = HERE.parents[1]/'pilot_experiments2'/'experiment3'/'exp3_scripted.py'
+    spec = importlib.util.spec_from_file_location('exp3_scripted_for_exp7', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+EXP3 = _exp3_scripted()
+
+
+class LowPickScript(EXP3.TaskScript):
+    """P&PBox's reference (``TaskScript`` with ``scripted_hitch_main2``'s options) with only the pick replaced: walk to
+    ``low_stance_m`` behind the box centre (box centred between the feet, facing +x), pelvis_height
+    ``squat_height_m`` and torso_pitch ``lean_deg`` (order: ``posture_order``), hands over / beside the box as the
+    first batch's grasp, close, squeeze, raise the box ``low_lift_m`` with the hands, lean back to 0, pelvis back to
+    ``stand_height_m``, tuck, step back; from there the P&PBox reference carries, places and releases unchanged."""
+
+    def __init__(self, task, squat_height_m=.55, lean_deg=30., low_stance_m=.45, low_lift_m=.08, stand_height_m=.76,
+                 posture_order='squat_first', approach_tries=5, **options):
+        super().__init__(task, **options)
+        if posture_order not in ('squat_first', 'lean_first'):
+            raise ValueError(posture_order)
+        self.squat_height_m, self.lean_deg = float(squat_height_m), float(lean_deg)
+        self.low_stance_m, self.low_lift_m, self.stand_height_m = float(low_stance_m), float(low_lift_m), float(stand_height_m)
+        self.posture_order, self.approach_tries = posture_order, int(approach_tries)
+
+    def low_waypoints(self, observation):
+        box = EXP3.obj(observation, 'box')
+        return waypoints(box['position'], box['quat_wxyz'], observation['robot']['pelvis'][:2], self.grasp)
+
+    def both(self, key, rotation_key='rotation'):
+        def command(observation, duration):
+            w = self.low_waypoints(observation)
+            points = np.asarray(w['pre' if key == 'over' else key], float).copy()
+            if key == 'over':   # above the 'pre' pose, as P&PBox's reference comes down beside the box
+                points[:, 2] += self.over_m
+            return {'type': 'hand_pose', 'duration_s': float(duration),
+                    'hands': {s: EXP3.pose(s, points[i], w[rotation_key][i]) for i, s in enumerate(('left', 'right'))}}
+        return command
+
+    def tuck(self, observation):
+        """The held box toward the body (``tuck_m``, never closer than 0.15 m ahead of the pelvis), as P&PBox's tuck."""
+        if not self.tuck_m:
+            return None
+        wrists = observation['robot']['wrists']
+        left, right = (np.asarray(wrists[s]['position'], float) for s in ('left', 'right'))
+        yaw = EXP3.heading(observation)
+        ahead = np.array([np.cos(yaw), np.sin(yaw), 0.])
+        forward = float(np.dot((left+right)[:2]/2-np.asarray(observation['robot']['pelvis'][:2]), ahead[:2]))
+        back = float(np.clip(forward-.15, 0., self.tuck_m))
+        move = self.held_move(observation, 0., 1.2)
+        for side in ('left', 'right'):
+            move['hands'][side]['position'] = (np.asarray(move['hands'][side]['position'])-ahead*back).tolist()
+        return move
+
+    def plan_box(self, observation):
+        if self.stage == 'stop':
+            self.queue = []
+            return
+        box = EXP3.obj(observation, 'box')
+        if self.stage in ('start', 'approach'):
+            if self.stage == 'start':
+                self.stage, self.tries = 'approach', 0
+            goal = [box['position'][0]-self.low_stance_m, box['position'][1]]
+            step = self.face(observation, 0.) or self.walk_to(observation, goal, .04)
+            if step and self.tries < self.approach_tries:
+                self.tries += 1
+                self.queue = [step]
+                return
+            posture = [{'type': 'pelvis_height', 'height_m': self.squat_height_m}]
+            if self.lean_deg > 0:
+                lean = {'type': 'torso_pitch', 'pitch_deg': self.lean_deg}
+                posture = posture+[lean] if self.posture_order == 'squat_first' else [lean]+posture
+            self.queue = posture+[
+                lambda o: self.both('over')(o, self.grasp['advance_s']),
+                lambda o: self.both('pre')(o, 1.0),
+                {'type': 'hand', 'left': 'close', 'right': 'close'},
+                lambda o: self.both('squeeze')(o, self.grasp['squeeze_s']),
+                lambda o: self.held_move(o, self.low_lift_m, 1.2)]+(
+                [{'type': 'torso_pitch', 'pitch_deg': 0.}] if self.lean_deg > 0 else [])+[
+                {'type': 'pelvis_height', 'height_m': self.stand_height_m},
+                self.tuck,
+                {'type': 'walk', 'forward_m': -0.35, 'left_m': 0.0}]
+            if self.stop_after == 'hold':
+                self.queue = self.queue[:-2]+[{'type': 'hand', 'left': 'close', 'right': 'close'}]*3
+                self.stage = 'stop'
+                return
+            self.stage = 'grasp'
+            return
+        super().plan_box(observation)
