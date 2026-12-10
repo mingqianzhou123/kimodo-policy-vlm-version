@@ -4,6 +4,8 @@ The defaults are the backend every experiment since 2026-11-17 has used: bounded
 root support, continuous hand conditions, IK-hold projection, 4 rad/s, 400 steps.
 ``--settled-goal`` additionally starts from stable double support with aligned actuators,
 which is the configuration of the 2026-11-23 result. Earlier variants need explicit flags.
+``--command-loop`` runs a whole task (P&PBox or SitSofa) one body command at a time from a scripted
+or VLM commander (kimodo_vla/agent; experiment 3 of the second pilot batch).
 ``--grasp-loop`` runs blocking walk-reach-close-lift rounds on the box from the same settled
 start, with a physical success criterion; it defaults to the task's 1450-step time limit.
 """
@@ -22,13 +24,38 @@ import urllib.request
 
 from paths import AGENTIC as ROOT, CHECKPOINTS, REPO, RUNS, sim_cache
 
+# The tracker under the reference: simulator arguments per tracker. HEFT runs inside Arena's SONIC provider
+# (arena/heft_bridge.py, KVLA_TRACKER=heft), which still loads the SONIC files.
+_SONIC_FILES=lambda cache:['--sonic_encoder_path',str(cache/'sim-assets/sonic/model_encoder.onnx'),
+                           '--sonic_decoder_path',str(cache/'sim-assets/sonic/model_decoder.onnx')]
+TRACKERS={'sonic':_SONIC_FILES,'heft':_SONIC_FILES}
 TASKS={'pp_box':('Isaac-Move-PickPlace-Box-G129-Dex3-Wholebody','tasks/common_test_config/base_test/pp_box_sonic_test.yaml'),
-       'doubledesk':('Isaac-Move-PickPlace-DoubleDesk-G129-Dex3-Wholebody','tasks/common_test_config/base_test/doubledesk_sonic_test.yaml')}
+       'doubledesk':('Isaac-Move-PickPlace-DoubleDesk-G129-Dex3-Wholebody','tasks/common_test_config/base_test/doubledesk_sonic_test.yaml'),
+       'sit_sofa':('Isaac-Move-Sit-Sofa-G129-Dex3-Wholebody','tasks/common_test_config/base_test/sit_sofa_sonic_test.yaml'),
+       'vision_navi':('Isaac-Move-SmallWarehouse-VisionNavigation-G129-Dex3-Wholebody',
+                      'tasks/common_test_config/base_test/vision_navi_sonic_test.yaml')}
 
 
 def sha(p):
     with p.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
+
+
+def command_attach(a):
+    """Experiment 4's step 4: a commander whose spec has ``attach_box`` makes the simulator fix the box to the hands
+    while both are closed with the wrists in the box's graspable region (agentic/arena/command_loop.py). The region is
+    the five-link judge's link-2 position ranges, read from the thresholds file the spec names."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0,str(REPO))
+    from kimodo_vla.agent.commander import load_config
+    spec=load_config(a.command_loop)['commanders'][a.commander].get('attach_box')
+    if not spec:
+        return None
+    if a.task!='pp_box':raise ValueError('attach_box is for P&PBox only')
+    path=Path(load_config(a.command_loop)['commanders'][a.commander]['_dir'])/spec['thresholds']
+    t=json.loads(path.read_text())
+    value=lambda k:t[k]['value'] if isinstance(t[k],dict) else t[k]
+    return {k:value(k) for k in ('grasp_face_gap_m','grasp_forward_m','grasp_height_m','box_size_m')}
 
 
 def parse_args(argv=None):
@@ -39,8 +66,18 @@ def parse_args(argv=None):
     p.add_argument('--policy-gpu',type=int,default=2)
     p.add_argument('--share-policy-sim-gpu',action='store_true',
                    help='Explicitly colocate this run\'s policy and simulation on one otherwise empty GPU')
-    p.add_argument('--steps',type=int,help='Default: 400, or 1450 with --grasp-loop')
+    p.add_argument('--steps',type=int,help='Default: 400, 1450 with --grasp-loop, 3000 with --command-loop')
+    p.add_argument('--command-loop',type=Path,help='Command loop configuration (JSON); runs --task pp_box or sit_sofa '
+        'one body command at a time (kimodo_vla/agent)')
+    p.add_argument('--commander',help='With --command-loop: the commander named in the configuration')
+    p.add_argument('--condition',default='',help='With --command-loop: condition name, recorded in run.json')
     p.add_argument('--seed',type=int,default=1000,help='Episode seed: object placement and generator noise')
+    p.add_argument('--episode-seed',type=int,help='Arena episode seed when it differs from --seed (an official evaluation '
+        'episode runs with seed = its group seed and its own episode seed); default: --seed')
+    p.add_argument('--repeat-idx',type=int,default=0,help='With --episode-seed: the evaluation episode\'s repeat index (recorded)')
+    p.add_argument('--after-success-steps',type=int,default=0,help='With --command-loop: keep stepping this many control '
+        'steps after Arena first reports success (its post-termination recording), so the commander can release the '
+        'object and step away; the verdict stays Arena\'s first success, the steps log shows what followed. Default 0')
     p.add_argument('--grasp-loop',action='store_true',help='Blocking grasp rounds on the box: latch its pose, wait, '
         'walk, reach, close both hands on measured arrival, lift; retry until success, fall or the step limit')
     p.add_argument('--latch-delay-steps',type=int,default=75,help='Control steps each round waits after latching the box pose')
@@ -61,8 +98,9 @@ def parse_args(argv=None):
         'and run this motion goal carrying the box (kimodo_vla/oracle/carry_policy.py); the episode then runs to --steps')
     p.add_argument('--box-speed',type=float,default=0.,help='With --box-in-region: drive the box back and forth '
         'across the region at this speed (m/s) from the first latch until a hand touches it')
-    p.add_argument('--task',choices=['pp_box','doubledesk'],default='pp_box',help='Grasp loop task: the two-handed box '
-        '(pp_box) or the one-handed hammer on DoubleDesk (experiment 1b; needs --stand-still and a --hammer-* placement)')
+    p.add_argument('--task',choices=['pp_box','doubledesk','sit_sofa','vision_navi'],default='pp_box',help='Grasp loop task: the two-handed box '
+        '(pp_box) or the one-handed hammer on DoubleDesk (experiment 1b; needs --stand-still and a --hammer-* placement); '
+        'command loop: pp_box or sit_sofa')
     p.add_argument('--hammer-at',type=float,nargs=4,metavar=('DEPTH_M','LATERAL_M','YAW_DEG','EXTRA_M'),
         help='DoubleDesk reach-map cell: grip point this far behind the table edge and to the robot\'s left, handle '
              'turned from the robot\'s left (head towards the robot positive), robot this much further back than the stance rule')
@@ -114,7 +152,7 @@ def parse_args(argv=None):
     p.add_argument('--dynamics-profile',choices=['sensor-load','actuator','actuator-load'])
     p.add_argument('--tracker',choices=['sonic','heft'],default='sonic',help='heft: HEFT (HITCH G1_Harness) replaces '
         'SONIC inside the provider (arena/heft_bridge.py), with its own drives (configs/heft-dynamics.json); open-floor '
-        'motion goals and demo segments only. Checkpoint: $KVLA_HEFT_CHECKPOINT, else <checkpoints>/heft/G1_Harness')
+        'motion goals, demo segments and the command loop. Checkpoint: $KVLA_HEFT_CHECKPOINT, else <checkpoints>/heft/G1_Harness')
     p.add_argument('--root-support',choices=['none','raised'],help='Root diagnostic: keep ground or add a reference-height support platform')
     p.add_argument('--variant',choices=['original','handoff','bounded'],default='bounded')
     p.add_argument('--handoff-seconds',type=float,default=.2)
@@ -135,7 +173,21 @@ def parse_args(argv=None):
     p.add_argument('--gpu-min-free-mib',type=int,
         help='Explicitly allow existing GPU users if at least this much memory is free (minimum 16384 MiB)')
     a=p.parse_args(argv)
-    a.steps=a.steps or (1450 if a.grasp_loop else 400)
+    a.steps=a.steps or (1450 if a.grasp_loop else 3000 if a.command_loop else 400)
+    if a.command_loop:
+        if not a.commander or a.task not in ('pp_box','sit_sofa','vision_navi'):
+            raise ValueError('--command-loop needs --commander and --task pp_box, sit_sofa or vision_navi')
+        if (a.grasp_loop or a.motion_goal or a.settled_goal or a.reference_source!='kimodo' or a.root_support
+                or a.capture_vision or a.visual_markers or a.actuator_audit or a.mode!='hold' or a.box_at or a.box_in_region
+                or a.box_wide or a.stand_still or a.start_at_stance):
+            raise ValueError('The command loop runs on its own: no grasp loop, goal file, replay, markers or placement flags')
+        if not a.command_loop.is_file():raise FileNotFoundError(a.command_loop)
+        if a.after_success_steps<0:raise ValueError('--after-success-steps must be >= 0')
+        if a.tracker not in TRACKERS:
+            raise SystemExit(f'Tracker {a.tracker!r} is not wired into this launcher yet (wired: {sorted(TRACKERS)})')
+        a.dynamics_profile=a.dynamics_profile or 'actuator'   # the aligned actuators of every walking and grasping run
+    elif a.task in ('sit_sofa','vision_navi') or a.commander or a.condition or a.after_success_steps:
+        raise ValueError('--task sit_sofa, --commander and --condition belong to --command-loop')
     hammer=a.task=='doubledesk'
     placements=[bool(a.box_at),a.box_in_region] if not hammer else [bool(a.hammer_at),a.hammer_in_region]
     if (a.hammer_at or a.hammer_in_region or a.inject or a.hammer_speed or a.hammer_direction) and not hammer:
@@ -209,14 +261,15 @@ def main():
         raise ValueError('The grasp loop runs on the live IK-hold backend with aligned actuators and nothing else')
     heft=None
     if a.tracker=='heft':
-        if not (a.motion_goal or demo):raise ValueError('--tracker heft runs open-floor motion goals and demo segments only')
+        if not (a.motion_goal or demo or a.command_loop):
+            raise ValueError('--tracker heft runs open-floor motion goals, demo segments and the command loop only')
         heft=Path(os.environ.get('KVLA_HEFT_CHECKPOINT') or CHECKPOINTS/'heft/G1_Harness')
         if not (heft/'deploy.yaml').is_file() or not (heft/'policy.onnx').is_file():
             raise FileNotFoundError(f'HEFT checkpoint (deploy.yaml, policy.onnx) not found in {heft}')
         a.dynamics_profile='heft'   # after the checks above, which require the aligned SONIC profile
     if a.actuator_audit and not (replay or a.settled_goal):
         raise ValueError('Actuator audit requires an immutable replay fixture')
-    if a.dynamics_profile and not a.motion_goal and not a.grasp_loop and not demo and not ((replay or a.settled_goal) and a.actuator_audit):
+    if a.dynamics_profile and not a.motion_goal and not a.grasp_loop and not a.command_loop and not demo and not ((replay or a.settled_goal) and a.actuator_audit):
         raise ValueError('Dynamics interventions require audited immutable replay')
     if a.root_support and not (a.actuator_audit and replay and a.dynamics_profile in ('actuator','actuator-load')):
         raise ValueError('Root diagnostics require fixed reference and aligned actuators')
@@ -228,7 +281,7 @@ def main():
             raise ValueError('Replay must consume exactly the archived frame count')
         if not a.capture_vision or not a.visual_markers or a.marker_reach_rad != fixture['marker_reach_rad'] or a.camera_lateral_m != fixture['camera_lateral_m']:
             raise ValueError('Replay scene must match the archived marker/camera configuration')
-    if a.vlm_model and (fixed or a.mode!='hold' or a.trajectory_projection!='ik-hold' or not a.visual_markers):
+    if a.vlm_model and not a.command_loop and (fixed or a.mode!='hold' or a.trajectory_projection!='ik-hold' or not a.visual_markers):
         raise ValueError('First VLM experiment requires visual markers and the standing IK-hold backend')
     if fixed and a.mode not in ('hold','reach'):  # a demo replay is logged as 'hold'
         raise ValueError('Fixed reference supports hold/reach only')
@@ -260,10 +313,18 @@ def main():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1',0)); port=sock.getsockname()[1]
     env={k:v for k,v in os.environ.items() if k.lower() not in ('http_proxy','https_proxy','all_proxy')}
+    # The proxy stays off for the simulator and the policy server's local traffic; a hosted VLM commander reaches its
+    # API through it (kimodo_vla/vlm/backends.py reads these two only for its own calls).
+    for name in ('https','http'):
+        value=os.environ.get(f'{name}_proxy') or os.environ.get(f'{name.upper()}_PROXY')
+        if value:env[f'KVLA_API_{name.upper()}_PROXY']=value
     env.update(PYTHONUNBUFFERED='1',OMP_NUM_THREADS='4',ORACLE_RUN=str(run))
     if a.dynamics_profile:env['SONIC_DYNAMICS_PROFILE']=a.dynamics_profile
     if heft:env.update(KVLA_TRACKER='heft',KVLA_HEFT_CHECKPOINT=str(heft))
     if a.grasp_loop:env['GRASP_LOOP']='1'
+    if a.command_loop:env.update(COMMAND_LOOP='1',COMMAND_TASK=a.task)
+    attach=command_attach(a) if a.command_loop else None
+    if attach:env['COMMAND_ATTACH']=json.dumps(attach)
     if a.carry_goal:env['KVLA_GRASP_KEEP_RUNNING']='1'   # success no longer ends the episode
     if hammer:env['GRASP_TASK']='hammer'
     if a.start_at_stance:
@@ -294,7 +355,7 @@ def main():
         env.update(VLM_MARKER_REACH_RAD=str(a.marker_reach_rad),VLM_CAMERA_LATERAL_M=str(a.camera_lateral_m))
     if a.start_xy:env['KVLA_START_XY']=f'{a.start_xy[0]},{a.start_xy[1]}'
     if a.demo_in_scene:env['KVLA_LOG_BODY_CONTACTS']='1'
-    if a.capture_vision or a.vlm_model:
+    if a.capture_vision or (a.vlm_model and not a.command_loop):   # the command loop captures for itself
         env.update(VLM_CAPTURE='1',VLM_CAMERA=a.camera,ENABLE_DEPTH='1')
         if a.visual_markers:
             env.update(VLM_MARKERS='1',VLM_MARKER_REACH_RAD=str(a.marker_reach_rad),
@@ -328,6 +389,9 @@ def main():
         if a.stand_still:policycmd.append('--stand-still')
         if a.native_walk:policycmd.append('--native-walk')
         if a.carry_goal:policycmd+=['--carry-goal',str(a.carry_goal.resolve()),'--carry-noise-seed',str(a.seed)]
+    if a.command_loop:
+        policycmd+=['--command-loop',str(a.command_loop.resolve()),'--commander',a.commander,'--command-task',a.task,
+                    '--condition',a.condition,'--tracker',a.tracker]
     if a.vlm_model:policycmd+=['--vlm-model',str(a.vlm_model.resolve()),'--vlm-python',a.vlm_python,'--vlm-localizer',a.vlm_localizer]
     if fixed:
         policycmd=[sys.executable,'-u',str(ROOT/'scripts/serve_fixed_reference.py'),
@@ -346,20 +410,20 @@ def main():
         shutil.copytree(a.sim_cache_seed,runtime/'cache',ignore=shutil.ignore_patterns('*.lock'))
     for key,folder in [('XDG_CACHE_HOME','cache'),('XDG_DATA_HOME','data'),('XDG_CONFIG_HOME','config'),('CUDA_CACHE_PATH','cuda')]:
         simenv[key]=str(runtime/folder)
-    episode={'seed':a.seed,'episode_seed':a.seed,'repeat_idx':0,'episode_index':0,'max_steps':a.steps,
+    episode_seed=a.seed if a.episode_seed is None else a.episode_seed
+    episode={'seed':a.seed,'episode_seed':episode_seed,'repeat_idx':a.repeat_idx,'episode_index':0,'max_steps':a.steps,
         'result_json':str(run/'episode.json'),'success_video_dir':str(run/'videos'),
         'failure_video_dir':str(run/'videos'),'recording_save_dir':str(run/'recordings'),'video_fps':30,
-        'post_termination_record_steps':0,'model_label':('demo-' if demo else 'grasp-loop-' if a.grasp_loop else 'replay-' if replay else 'vlm-markers-' if a.vlm_model else 'fixed-' if fixed else 'oracle-A-')+a.mode,
+        'post_termination_record_steps':a.after_success_steps,'model_label':('command-loop-' if a.command_loop else 'demo-' if demo else 'grasp-loop-' if a.grasp_loop else 'replay-' if replay else 'vlm-markers-' if a.vlm_model else 'fixed-' if fixed else 'oracle-A-')+a.mode,
         'eval_model_path':str(a.replay_fixture.resolve()) if replay else str(a.demo_segment.resolve()) if demo else str(REPO/'kimodo_vla/oracle/fixed_reference.py') if fixed else str(checkpoint)}
     (run/'episodes.json').write_text(json.dumps({'episodes':[episode]},indent=2))
-    simcmd=[str(CACHE/'envs/isaaclab-2.2/bin/python'),'-u',str(ROOT/'scripts'/('grasp_sim_bootstrap.py' if a.demo_in_scene else 'free_sim_bootstrap.py' if a.motion_goal or demo else ('hammer_sim_bootstrap.py' if hammer else 'grasp_sim_bootstrap.py') if a.grasp_loop else 'settled_sim_bootstrap.py' if a.settled_goal else 'root_sim_bootstrap.py' if a.root_support else 'dynamics_sim_bootstrap.py' if a.dynamics_profile else 'actuator_sim_bootstrap.py' if a.actuator_audit else 'oracle_sim_bootstrap.py')),
+    simcmd=[str(CACHE/'envs/isaaclab-2.2/bin/python'),'-u',str(ROOT/'scripts'/('command_sim_bootstrap.py' if a.command_loop else 'grasp_sim_bootstrap.py' if a.demo_in_scene else 'free_sim_bootstrap.py' if a.motion_goal or demo else ('hammer_sim_bootstrap.py' if hammer else 'grasp_sim_bootstrap.py') if a.grasp_loop else 'settled_sim_bootstrap.py' if a.settled_goal else 'root_sim_bootstrap.py' if a.root_support else 'dynamics_sim_bootstrap.py' if a.dynamics_profile else 'actuator_sim_bootstrap.py' if a.actuator_audit else 'oracle_sim_bootstrap.py')),
         str(arena/'script/eval_scripts/sonic/sim_eval_vla.py'),'--headless','--device','cuda:0','--kit_args',
         f'--allow-root --portable-root {runtime} --/renderer/activeGpu={a.sim_gpu} --/renderer/multiGpu/enabled=false',
         '--task',TASKS[a.task][0],'--env_config_yaml',str(arena/TASKS[a.task][1]),
-        '--seed',str(a.seed),'--episode_seed',str(a.seed),'--max_steps',str(a.steps),'--episode_batch_json',str(run/'episodes.json'),
-        '--lerobot_server_url',f'http://127.0.0.1:{port}','--lerobot_server_timeout','660' if a.vlm_model else '120','--step_log_every_n','50',
-        '--sonic_encoder_path',str(CACHE/'sim-assets/sonic/model_encoder.onnx'),
-        '--sonic_decoder_path',str(CACHE/'sim-assets/sonic/model_decoder.onnx')]
+        '--seed',str(a.seed),'--episode_seed',str(episode_seed),'--max_steps',str(a.steps),'--episode_batch_json',str(run/'episodes.json'),
+        '--lerobot_server_url',f'http://127.0.0.1:{port}','--lerobot_server_timeout','660' if a.vlm_model or a.command_loop else '120','--step_log_every_n','50',
+        *TRACKERS[a.tracker](CACHE)]
     record={'status':'starting','experiment':'A','oracle':True,'mode':a.mode,'sim_command':simcmd,
         'vlm_localizer':a.vlm_localizer,
         'target_source':'qwen_rgb_depth' if a.vlm_model else 'oracle',
@@ -405,9 +469,14 @@ def main():
     if a.grasp_loop:record.update(experiment='GRASP-LOOP',target_source='latched_truth_pose_per_round',
         grasp_config_sha256=sha(grasp_config))
     if hammer:record.update(experiment='HAMMER-GRASP-LOOP',task=a.task,env_config=TASKS[a.task][1])
+    if a.command_loop:record.update(experiment='COMMAND-LOOP',oracle=False,task=a.task,env_config=TASKS[a.task][1],
+        target_source='commander',command_loop=str(a.command_loop.resolve()),command_loop_sha256=sha(a.command_loop),
+        commander=a.commander,condition=a.condition,tracker=a.tracker,layout_id=a.seed,episode_seed=episode_seed,repeat_idx=a.repeat_idx,
+        max_steps=a.steps,
+        vlm_model=str(a.vlm_model) if a.vlm_model else None,attach_box=attach)
     record['arena_sha256']={f:sha(arena/f) for f in (
         'action_provider/action_provider_sonic.py','action_provider/vla_robot_current_local_runtime_v3.py',
-        'tasks/common_test_config/base_test/pp_box_sonic_test.yaml')+((TASKS[a.task][1],) if hammer else ())}
+        'tasks/common_test_config/base_test/pp_box_sonic_test.yaml')+((TASKS[a.task][1],) if a.task!='pp_box' else ())}
     if replay:
         for key in ('tracker_sha256','arena_sha256'):
             if record[key] != fixture[key]:
@@ -448,7 +517,8 @@ def main():
                 sim=subprocess.run(simcmd,env=simenv,cwd=arena,stdout=slog,stderr=subprocess.STDOUT,timeout=max(1800,3*a.steps))
             record['sim_exit_code']=sim.returncode
             sim.check_returncode()
-            if not (run/'execution.jsonl').is_file() or not (run/'plans.jsonl').is_file():
+            evidence=run/('loop/commands.jsonl' if a.command_loop else 'plans.jsonl')
+            if not (run/'execution.jsonl').is_file() or not evidence.is_file():
                 raise RuntimeError('No actual execution or native-model evidence')
             if fixed and not (run/'commands.jsonl').is_file():
                 raise RuntimeError('Missing prescribed command evidence')
