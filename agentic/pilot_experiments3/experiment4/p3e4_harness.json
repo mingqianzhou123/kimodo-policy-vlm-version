@@ -1,0 +1,30 @@
+{
+ "_about": "Pilot batch 3, experiment 4: the two crossover cells (README.md in this folder). Built on experiment 5's harness (extends), itself on experiments 4 and 3: tasks, budgets, limits, planner and every earlier commander unchanged; only the two commanders below are added. The model is experiment 5's codex_gpt (gpt-6.2-astra through Codex CLI, reasoning medium), the reference scripted_hitch_main2, as in ladder1_codex / ladder2_codex.",
+ "extends": "../../pilot_experiments2/experiment5/exp5_harness.json",
+ "commanders": {
+  "cross_p_codex": {
+   "kind": "ladder",
+   "file": "exp4_crossover.py",
+   "cell": "P",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Cell P: ladder step 1 with the reference's three approach hand_pose commands (open hands beside the box) given by the reference too; the model from there until the box is held, and the place hands, as at step 1."
+  },
+  "cross_q_codex": {
+   "kind": "ladder",
+   "file": "exp4_crossover.py",
+   "cell": "Q",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Cell Q: ladder step 2 with the approach given by the model (hand_pose allowed) until its first closing hand command, which is not executed; the reference then plans its grasp again for that moment and runs it from the close on, and the place is step 2's."
+  }
+ }
+}
