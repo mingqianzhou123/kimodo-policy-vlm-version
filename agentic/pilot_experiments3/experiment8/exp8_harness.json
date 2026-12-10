@@ -50,6 +50,15 @@
     "name": "hitch"
    },
    "_about": "Step 2 check, development only: walk to the lever, right palm on it, press down, move the wrist forward through the doorway; answers which way the leaf swings and what holds it. Not a reference, not a task attempt."
+  },
+  "door_ref": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Step 3 reference (no model): press the lever with the right palm until the latch reads unlocked, lift the hand, walk through the doorway near the hinge so the body pushes the leaf open. Tuned on dev_seeds only."
   }
  }
 }

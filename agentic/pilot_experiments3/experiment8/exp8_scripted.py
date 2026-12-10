@@ -97,3 +97,56 @@ class ProbeScript:
             self.queue += [{'type': 'hand_pose', 'hands': pose(wrist+m*through, self.o['press_z']), 'duration_s': 2.0}
                            for m in self.o['push_m']]
         return self.queue.pop(0) if self.queue else None
+
+
+class DoorScript(ProbeScript):
+    """Step 3 reference for OpenDoor (a push door, found with ``probe_door``): walk to a stance in front of the lever,
+    right palm on the lever and press it down until the latch reads unlocked (one deeper retry), lift the hand, then
+    walk forward through the doorway on a line ``line_m`` from the hinge, so the body pushes the leaf open. Positions
+    from the observation only; tuned on the development seeds only."""
+
+    def __init__(self, task='open_door', line_m=0.55, past_m=0.8, walk_step_m=0.7, hold_s=1.0, retry_z=0.82, **probe):
+        super().__init__(task, **{'push_m': (), **probe})
+        self.o.update(line_m=line_m, past_m=past_m, walk_step_m=walk_step_m, hold_s=hold_s, retry_z=retry_z)
+        self.pressed, self.retried, self.through_walks = False, False, 0
+
+    def hinge(self, observation):
+        joints = _obj(observation, 'door_state')
+        return np.asarray(joints['leaf_link_pos'][:2], dtype=float)
+
+    def next(self, observation):
+        if self.stage in ('face', 'walk') or (self.stage == 'hand' and self.queue):
+            return super().next(observation)
+        along, through, side, wrist, top = self.geometry(observation)
+        door = _obj(observation, 'door_state')
+        pose = lambda xy, z: {'right': {'position': [float(xy[0]), float(xy[1]), float(z)], 'palm': [0., 0., -1.],
+                                        'fingers': [float(side*along[0]), float(side*along[1]), 0.]}}
+        if self.stage == 'hand':                      # pressed once: wait for the latch
+            self.stage = 'check'
+            return {'type': 'hand_pose', 'hands': pose(wrist, self.o['press_z']), 'duration_s': self.o['hold_s']}
+        if self.stage == 'check':
+            if not door.get('latch_unlocked') and not self.retried:
+                self.retried = True
+                return {'type': 'hand_pose', 'hands': pose(wrist, self.o['retry_z']), 'duration_s': 1.5}
+            self.stage = 'lift'
+            return {'type': 'hand_pose', 'hands': pose(wrist-0.15*through, top+0.10), 'duration_s': 1.0}
+        if self.stage == 'lift':
+            self.stage = 'through'
+        if self.stage == 'through':
+            robot = observation['robot']
+            line = _obj(observation, 'doorway')
+            hinge = self.hinge(observation)
+            # the walking line: ``line_m`` from the hinge along the doorway, toward the latch side
+            toward = np.sign(np.dot(np.asarray(line['to'][:2])+np.asarray(line['from'][:2])-2*hinge, along)) or 1.
+            goal_a = np.dot(hinge, along)+toward*self.o['line_m']
+            goal_t = np.dot(line['from'][:2], through)+self.o['past_m']
+            p = _ground(robot['pelvis'])
+            d_a, d_t = goal_a-np.dot(p, along), goal_t-np.dot(p, through)
+            if d_t > 0.06 and self.through_walks < 4:
+                self.through_walks += 1
+                step = min(d_t, self.o['walk_step_m'])
+                d = step*through+d_a*along
+                yaw = np.radians(robot['heading_deg'])
+                fwd, left = np.cos(yaw)*d[0]+np.sin(yaw)*d[1], -np.sin(yaw)*d[0]+np.cos(yaw)*d[1]
+                return {'type': 'walk', 'forward_m': float(fwd), 'left_m': float(left)}
+        return None

@@ -78,3 +78,22 @@ def test_probe_script_commands_validate():
     assert out == ['walk', 'hand_pose', 'hand_pose', 'hand_pose', 'hand_pose']
     first = ProbeScript().geometry(obs)
     assert first[2] == -1. and np.allclose(first[3], [-1.666, 1.913], atol=1e-3)
+
+
+def test_door_script_commands_validate():
+    from kimodo_vla.agent.commands import validate
+    from exp8_scripted import DoorScript
+    obs = {'robot': {'pelvis': [-1.6, 0.2, 0.78], 'heading_deg': 90.},
+           'objects': [{'name': 'doorway', 'from': [-2.57, 2.04, 0], 'to': [-1.47, 2.04, 0], 'through': [0, 1, 0]},
+                       {'name': 'door_state', 'handle_link_pos': [-1.636, 1.937, 0.904], 'leaf_link_pos': [-2.502, 2.014, .8],
+                        'latch_unlocked': False,
+                        'handle_box_min': [-1.802, 1.873, 0.889], 'handle_box_max': [-1.621, 2.038, 0.915]}]}
+    s, out = DoorScript(), []
+    while (c := s.next(obs)) is not None:
+        out.append(validate(c, None, obs['robot']['pelvis'])['type'])
+        if c['type'] == 'walk':
+            obs['robot']['pelvis'] = [obs['robot']['pelvis'][0]-c['left_m'], obs['robot']['pelvis'][1]+c['forward_m'], .78]
+        if len(out) == 5:
+            obs['objects'][1]['latch_unlocked'] = True
+    assert out[:6] == ['walk', 'hand_pose', 'hand_pose', 'hand_pose', 'hand_pose', 'hand_pose'] and out[6:] == ['walk']*2
+    assert abs(obs['robot']['pelvis'][0]-(-2.502+0.55)) < 1e-6 and obs['robot']['pelvis'][1] > 2.04+0.7
