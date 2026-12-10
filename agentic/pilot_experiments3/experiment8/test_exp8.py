@@ -197,3 +197,15 @@ def test_door_script_freezes_lever():
     moved['objects'][1]['handle_link_pos'][1] += 0.1
     assert (s.geometry(moved)[3] == first).all()
     assert DoorScript(**{**opts, 'freeze_lever': False}).geometry(moved)[3][1] > first[1]+0.09
+
+
+def test_unlock_during():
+    from exp8_judge import unlock_during
+    rows = [{'time': t, 'door': {'latch_unlocked': t >= 5}} for t in range(10)]
+    hp = lambda z: {'type': 'hand_pose', 'hands': {'right': {'position': [0, 0, z]}}}
+    cmds = lambda cmd: [{'kind': 'start', 'index': 0, 'time': 4, 'command': cmd}, {'kind': 'end', 'index': 0, 'time': 6}]
+    assert unlock_during(rows, cmds(hp(1.0)), 0.92) == 'placing'
+    assert unlock_during(rows, cmds(hp(0.86)), 0.92) == 'pressing'
+    assert unlock_during(rows, cmds({'type': 'walk'}), 0.92) == 'walking'
+    assert unlock_during(rows, [], 0.92) == 'between'
+    assert unlock_during([{'time': 0, 'door': {'latch_unlocked': False}}], [], 0.92) == 'never'

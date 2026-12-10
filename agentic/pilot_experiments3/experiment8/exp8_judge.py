@@ -1,7 +1,10 @@
 """Experiment 8: the readings of one OpenDoor run folder (``exp8_thresholds.json``), and a batch summary.
 
 Main reading = Arena's own strict verdict (``episode.json`` success). Side readings from ``loop/steps.jsonl``
-(``door.success_parts`` every recorded step): legacy, through, fell, unlocked, the largest leaf angle.
+(``door.success_parts`` every recorded step): legacy, through, fell, unlocked, the largest leaf angle; and which command
+was running when the latch opened (``unlock_during``, from ``loop/commands.jsonl``): ``placing`` (a hand_pose whose
+wrist targets are all above the lever's top at the start), ``pressing`` (a hand_pose with a wrist target at or below
+it), ``walking``, another command type, ``between`` (no command running) or ``never``.
 Usage: python exp8_judge.py <run folder> [...]   (prints one JSON line per run, then the summary)
 """
 import json
@@ -41,11 +44,34 @@ def judge_rows(success, rows):
             'max_leaf_deg': max(leaf) if leaf else None, 'where': where, 'steps': len(rows)}
 
 
+def unlock_during(rows, commands, lever_top_z):
+    """The command running when the latch first read unlocked (see the module docstring)."""
+    t = next((r['time'] for r in rows if r['door'].get('latch_unlocked')), None)
+    if t is None:
+        return 'never'
+    starts = {c['index']: c for c in commands if c['kind'] == 'start'}
+    ends = {c['index']: c['time'] for c in commands if c['kind'] == 'end'}
+    for i, c in starts.items():
+        if c['time'] <= t < ends.get(i, float('inf')):
+            cmd = c['command']
+            if cmd['type'] == 'walk':
+                return 'walking'
+            if cmd['type'] == 'hand_pose':
+                low = any(h['position'][2] <= lever_top_z for h in cmd['hands'].values())
+                return 'pressing' if low else 'placing'
+            return cmd['type']
+    return 'between'
+
+
 def judge(run):
     run = Path(run)
     episode = json.loads((run/'episode.json').read_text())
     rows = [json.loads(l) for l in (run/'loop'/'steps.jsonl').read_text().splitlines() if l.strip()]
-    return {'run': run.name, 'seed': episode.get('episode_seed'), **judge_rows(episode.get('success'), rows)}
+    commands = [json.loads(l) for l in (run/'loop'/'commands.jsonl').read_text().splitlines() if l.strip()]
+    scene = json.loads((run/'loop'/'scene.json').read_text())
+    top = next(o['max'][2] for o in scene['objects'] if o['name'] == 'door_handle')
+    return {'run': run.name, 'seed': episode.get('episode_seed'), **judge_rows(episode.get('success'), rows),
+            'unlock_during': unlock_during(rows, commands, top)}
 
 
 def summary(results):
@@ -55,6 +81,9 @@ def summary(results):
         k = sum(r[key] for r in results)
         out[key] = {'k': k, 'wilson95': wilson(k, n)}
     out['where'] = {w: sum(r['where'] == w for r in results) for w in ('success', 'not_unlocked', 'leaf_below_60', 'fell')}
+    if all('unlock_during' in r for r in results):
+        kinds = sorted({r['unlock_during'] for r in results})
+        out['unlock_during'] = {k: sum(r['unlock_during'] == k for r in results) for k in kinds}
     return out
 
 
