@@ -242,3 +242,84 @@ def test_low_pick_reference_sequence():
     assert kinds == ['pelvis_height', 'torso_pitch', 'hand_pose', 'hand_pose', 'hand', 'hand_pose', 'hand_pose',
                      'torso_pitch', 'pelvis_height', 'hand_pose', 'walk']
     assert s.stage == 'grasp'
+
+
+def main2_options():
+    return json.loads((AGENTIC/'pilot_experiments2'/'experiment3'/'exp3_harness.json').read_text())['commanders']['scripted_hitch_main2']['options']
+
+
+def test_low_pick_defaults_are_step_one_start():
+    s = scripted.LowPickScript('pp_box', **main2_options())
+    assert (s.squat_height_m, s.lean_deg, s.low_stance_m) == (.45, 0., .30)
+    first = s.next(low_observation([-1.6, -5.0]))
+    assert first['type'] == 'walk' and first['forward_m'] == pytest.approx(.35) and first['left_m'] == pytest.approx(.40)
+    at = low_observation([-1.25, -4.6])
+    kinds = []
+    for _ in range(9):
+        c = s.next(at)
+        validate(c)
+        kinds.append(c['type'])
+    # no lean command at all: the planner leans the torso by itself at 0.45 (step 1)
+    assert kinds == ['pelvis_height', 'hand_pose', 'hand_pose', 'hand', 'hand_pose', 'hand_pose', 'pelvis_height', 'hand_pose', 'walk']
+    assert s.stage == 'grasp'
+
+
+def test_squat_at_stance_walks_squats_stands_and_ends():
+    s = scripted.SquatAtStance('pp_box', **main2_options())
+    first = s.next(low_observation([-1.6, -5.0]))
+    assert first['type'] == 'walk' and first['forward_m'] == pytest.approx(.35)
+    at = low_observation([-1.25, -4.6])
+    seq = []
+    for _ in range(20):
+        c = s.next(at)
+        if c is None:
+            break
+        validate(c)
+        seq.append(c)
+    assert [c['type'] for c in seq] == ['pelvis_height']+['hand']*4+['pelvis_height']+['hand']*4
+    assert seq[0]['height_m'] == .45 and seq[5]['height_m'] == .76
+    assert all(c == scripted.HOLD for c in seq if c['type'] == 'hand')   # hands stay open, never reach
+
+
+def write_scene_run(folder, moved=0., touch=None, squat=False):
+    (folder/'loop').mkdir(parents=True)
+    stand = {'centre': [-1.0, -4.6, .15], 'min': [-1.15, -4.75, 0.], 'max': [-.85, -4.45, .30], 'top_z': .30, 'side_m': .30,
+             'table_gap_m': .209, 'shelf_gap_m': .5}
+    (folder/'low-box.json').write_text(json.dumps({'spec': {'stand_top_m': .30, 'shift_m': .45, 'stand_side_m': .30},
+                                                   'arena_placed': {}, 'moved_origin': [-1.0, -4.6, .302], 'stand': stand}))
+    steps = []
+    for k in range(50):
+        box = [-1.0+moved*k/49, -4.6, .407]
+        steps.append({'time': .1*k, 'root_pos': [-1.6, -5.0, .78 if k < 20 or k > 35 else .45], 'tilt_deg': 3., 'fallen': False,
+                      'arena_success': False, 'other_contacts_n': ({touch: 30.} if touch and k == 30 else {}),
+                      'box_contact': {'robot_other_n': 0.}, 'feet_pos': [[-1.6, -4.9, .03], [-1.6, -5.1, .03]],
+                      'objects': [{'name': 'box', 'position': box, 'yaw_deg': 0., 'quat_wxyz': [1, 0, 0, 0]}]})
+    (folder/'loop'/'steps.jsonl').write_text('\n'.join(json.dumps(s) for s in steps))
+    commands = []
+    if squat:
+        m = {'root': [-1.30, -4.6, .78], 'pelvis_height_m': .78}
+        commands = [{'kind': 'start', 'index': 0, 'type': 'pelvis_height', 'time': 2., 'command': {'type': 'pelvis_height', 'height_m': .45}, 'measured': m},
+                    {'kind': 'end', 'index': 0, 'type': 'pelvis_height', 'time': 3.4, 'status': 'completed', 'error': None, 'measured': {**m, 'pelvis_height_m': .45}}]
+    (folder/'loop'/'commands.jsonl').write_text('\n'.join(json.dumps(c) for c in commands))
+
+
+def test_scene_check_lines(tmp_path):
+    check = load('exp7_scene_check')
+    write_scene_run(tmp_path/'still')
+    write_scene_run(tmp_path/'moved', moved=.02)
+    write_scene_run(tmp_path/'knee', touch='left_knee_link', squat=True)
+    rows = {r['run']: r for r in (check.check(tmp_path/n) for n in ('still', 'moved', 'knee'))}
+    assert check.verdict(rows['still']) == [] and rows['still']['start_gap_m'] == pytest.approx(np.hypot(.45, .25))
+    assert any('箱子移动' in b for b in check.verdict(rows['moved']))
+    assert any('left_knee_link' in b for b in check.verdict(rows['knee']))
+    assert rows['knee']['squat_box_ahead_m'] == pytest.approx(.30) and rows['knee']['squat'][0]['status'] == 'completed'
+    text = check.table(list(rows.values()))
+    assert text.count('\n') == 4 and '不过' in text
+
+
+def test_scene_harness_entries():
+    from kimodo_vla.agent.commander import load_config
+    main = load_config(HERE/'exp7_harness.json')
+    assert main['commanders']['squat_at_stance']['name'] == 'SquatAtStance'
+    o = main['commanders']['scripted_lowpick']['options']
+    assert (o['squat_height_m'], o['lean_deg'], o['low_stance_m']) == (.45, 0., .30)

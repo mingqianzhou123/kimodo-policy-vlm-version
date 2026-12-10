@@ -197,7 +197,8 @@ class LowPickScript(EXP3.TaskScript):
     first batch's grasp, close, squeeze, raise the box ``low_lift_m`` with the hands, lean back to 0, pelvis back to
     ``stand_height_m``, tuck, step back; from there the P&PBox reference carries, places and releases unchanged."""
 
-    def __init__(self, task, squat_height_m=.55, lean_deg=30., low_stance_m=.45, low_lift_m=.08, stand_height_m=.76,
+    # defaults = step 1's starting point (README, step 1 result): pelvis 0.45, no lean command, box centre 0.30 m ahead
+    def __init__(self, task, squat_height_m=.45, lean_deg=0., low_stance_m=.30, low_lift_m=.08, stand_height_m=.76,
                  posture_order='squat_first', approach_tries=5, **options):
         super().__init__(task, **options)
         if posture_order not in ('squat_first', 'lean_first'):
@@ -270,3 +271,30 @@ class LowPickScript(EXP3.TaskScript):
             self.stage = 'grasp'
             return
         super().plan_box(observation)
+
+
+class SquatAtStance(LowPickScript):
+    """Step 2's knee check (coordinator, 12-11): walk to the low-pick stance exactly as ``LowPickScript`` does, squat to
+    ``squat_height_m`` and hold ``hold_s``, stand back up to ``stand_height_m`` and hold ``hold_s``, done. The hands
+    never reach and never close; the readings are what else touches the stand or the box, and whether the box moves."""
+
+    def __init__(self, task, hold_s=2.4, **options):
+        super().__init__(task, **options)
+        self.holds = max(1, int(round(float(hold_s)/.6)))   # each hand command holds the body 0.6 s
+
+    def plan_box(self, observation):
+        if self.stage == 'stop':
+            self.queue = []
+            return
+        box = EXP3.obj(observation, 'box')
+        if self.stage == 'start':
+            self.stage, self.tries = 'approach', 0
+        goal = [box['position'][0]-self.low_stance_m, box['position'][1]]
+        step = self.face(observation, 0.) or self.walk_to(observation, goal, .04)
+        if step and self.tries < self.approach_tries:
+            self.tries += 1
+            self.queue = [step]
+            return
+        self.queue = ([{'type': 'pelvis_height', 'height_m': self.squat_height_m}]+[dict(HOLD)]*self.holds+
+                      [{'type': 'pelvis_height', 'height_m': self.stand_height_m}]+[dict(HOLD)]*self.holds)
+        self.stage = 'stop'
