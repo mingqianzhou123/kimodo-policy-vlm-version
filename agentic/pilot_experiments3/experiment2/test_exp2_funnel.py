@@ -262,3 +262,38 @@ def test_stance_required_counts_end_records(tmp_path):
              {'kind': 'end', 'index': 1, 'status': 'completed'}]
     (tmp_path/'loop'/'commands.jsonl').write_text('\n'.join(json.dumps(x) for x in lines)+'\n')
     assert f.stance_required(tmp_path) == 1
+
+
+def test_loss_class_order():
+    walks = {'refused_holding': 0}
+    held = {'held_to_end': False, 'at': 3.5}
+    e = episode([(0., 1., {})], [command(0, 'walk', 4., 5., 'model')])
+    assert f.loss_class(e, T, None, None, walks, False) == 1
+    assert f.loss_class(e, T, 3., held, {'refused_holding': 2}, True) == 2
+    assert f.loss_class(e, T, 3., held, {'refused_holding': 2}, False) == 3      # not held 2 s: not class 2
+    assert f.loss_class(e, T, 3., {'held_to_end': True}, walks, True) == 6
+    assert f.loss_class(e, T, 3., {'held_to_end': False, 'at': 4.5}, walks, True) == 4
+    assert f.loss_class(e, T, 3., {'held_to_end': False, 'at': 5.2}, walks, True) == 4   # gap after the walk
+    e = episode([(0., 1., {})], [command(0, 'walk', 4., 5., 'model'), command(1, 'pelvis_height', 5.5, 6., 'model')])
+    assert f.loss_class(e, T, 3., {'held_to_end': False, 'at': 5.7}, walks, True) == 5
+    e['commands'][0]['end'] = {'time': 5., 'status': 'planner_refused'}
+    assert f.loss_class(e, T, 3., {'held_to_end': False, 'at': 5.7}, walks, True) == 3   # no executed walk
+
+
+def test_fold45_and_layout():
+    assert f.fold45(0.) == 0. and f.fold45(-38.7) == pytest.approx(38.7) and f.fold45(60.) == pytest.approx(30.)
+    assert f.fold45(135.) == pytest.approx(45.)
+    e = {'scene': {'objects': [{'name': 'box', 'position': [0., 0.9, .85], 'yaw_deg': 45., 'size': [.21]*3},
+                               {'name': 'table', 'min': [-.4, -1., 0.], 'max': [.4, 1., .745]}]}}
+    lay = f.layout(e)
+    assert lay['edge'] == 'y+' and lay['edge_m'] == pytest.approx(.1)
+    assert lay['margin_m'] == pytest.approx(.1-.105*2**.5)
+
+
+def test_hand_position_in_pelvis_frame():
+    tl = [(0., 2., {}), (2., 3., dict(closed=CLOSED, gap=.33)), (3., 6., dict(closed=CLOSED, z=REST+.15, gap=.33))]
+    cmds = [_pose(0, 0., 1.9, .1, .2), command(1, 'hand', 2., 2.6, 'model', left='close', right='close')]
+    h = f.hand_position(episode(tl, cmds), 3.)
+    assert h['gap_m'] == pytest.approx(.33) and h['forward_m'] == pytest.approx(-.1) and h['left_m'] == pytest.approx(0.)
+    assert h['face_deg'] == pytest.approx(0.) and h['target_gap_m'] == pytest.approx(.30)
+    assert f.hand_position(episode(tl, cmds), None) is None

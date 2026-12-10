@@ -455,6 +455,87 @@ def stance_required(run):
     return n
 
 
+LOSS = {1: '从没抬起', 2: '拿住了但走被拒', 3: '抬起时滑出', 4: '拿着走或转时掉', 5: '走过以后、放低 / 放下时离手',
+        6: '到结束还拿着（其他）'}
+
+
+def loss_class(episode, t, t_lift, hold, walks, held_2s):
+    """README (program D extras, item 1): where the box was lost, first rule that holds. ``hold`` = hold_end()."""
+    if t_lift is None:
+        return 1
+    if held_2s and walks['refused_holding']:
+        return 2
+    if hold['held_to_end']:
+        return 6
+    first = next((c['time'] for c in episode['commands'] if c['type'] in ('walk', 'turn') and not refused(c)
+                  and c['time'] >= t_lift-1e-9), None)
+    if first is None or hold['at'] < first-1e-9:
+        return 3
+    c, _ = active(episode, hold['at'])
+    return 4 if c is not None and c['type'] in ('walk', 'turn') else 5
+
+
+def yaw_of(q):
+    w, x, y, z = q
+    return float(np.degrees(np.arctan2(2*(w*z+x*y), 1-2*(y*y+z*z))))
+
+
+def fold45(deg):
+    d = deg % 90.
+    return float(min(d, 90.-d))
+
+
+def hand_position(episode, t_lift):
+    """README (program D extras, item 2): at the grip moment (0.2 s median), the wrist gap, the wrist midpoint
+    relative to the box centre in the pelvis-heading frame, the angle between the wrist line and the nearest box face
+    normal, and the target gap of the last executed hand_pose that started by then."""
+    g = grip_moment(episode, t_lift)
+    if g is None:
+        return None
+    steps = episode['steps']
+    rows = []
+    for s in window(steps, g-GRIP_WINDOW_S, g) or [step_at(steps, g)]:
+        w = np.asarray(s['wrist_pos'], float)
+        b = box(s)
+        h = np.radians(yaw_of(s['root_quat']))
+        f, l = np.array([np.cos(h), np.sin(h)]), np.array([-np.sin(h), np.cos(h)])
+        d = (w[0]+w[1])/2-np.asarray(b['position'], float)
+        line = w[0]-w[1]
+        rows.append([gap(s), float(d[:2] @ f), float(d[:2] @ l), float(d[2]),
+                     fold45(np.degrees(np.arctan2(line[1], line[0]))-b.get('yaw_deg', 0.))])
+    med = np.median(np.asarray(rows), axis=0)
+    pose = [c for c in episode['commands'] if c['type'] == 'hand_pose' and not refused(c) and c['time'] <= g+1e-9]
+    tw = ((pose[-1].get('target') or {}).get('wrists') or {}) if pose else {}
+    target = float(np.linalg.norm(np.subtract(tw['left']['position'], tw['right']['position']))) \
+        if 'left' in tw and 'right' in tw else None
+    return {'grip_at': g, 'gap_m': float(med[0]), 'forward_m': float(med[1]), 'left_m': float(med[2]),
+            'up_m': float(med[3]), 'face_deg': float(med[4]), 'target_gap_m': target}
+
+
+def layout(episode):
+    """README (program D extras, item 3): the start box against the (axis-aligned) table."""
+    objs = {o['name']: o for o in (episode.get('scene') or {}).get('objects') or []}
+    b, tab = objs.get('box'), objs.get('table')
+    if not b or not tab:
+        return None
+    x, y, z = b['position']
+    yaw = np.radians(b.get('yaw_deg', 0.))
+    hx, hy = np.asarray(b.get('size', [.21, .21, .21]), float)[:2]/2
+    half = {'x': hx*abs(np.cos(yaw))+hy*abs(np.sin(yaw)), 'y': hx*abs(np.sin(yaw))+hy*abs(np.cos(yaw))}
+    edges = {'x-': x-tab['min'][0], 'x+': tab['max'][0]-x, 'y-': y-tab['min'][1], 'y+': tab['max'][1]-y}
+    edge = min(edges, key=edges.get)
+    return {'box': [x, y, z], 'yaw_fold_deg': fold45(b.get('yaw_deg', 0.)), 'edge': edge, 'edge_m': float(edges[edge]),
+            'margin_m': float(edges[edge]-half[edge[0]]), 'z_m': float(z)}
+
+
+def command_counts(episode, t_lift=None):
+    """README (program D extras, item 3): closings, reaches, executed / refused, the last five commands."""
+    cmds = episode['commands']
+    return {'close': sum(1 for c in cmds if is_hand(c, 'close')), 'hand_pose': sum(1 for c in cmds if c['type'] == 'hand_pose'),
+            'executed': sum(1 for c in cmds if not refused(c)), 'refused': sum(1 for c in cmds if refused(c)),
+            'last': [label(episode, c, t_lift)+f"（#{c['index']}{'，被拒' if refused(c) else ''}）" for c in cmds[-5:]]}
+
+
 # ---- one run, one cell --------------------------------------------------------------------------
 def episode_row(run, t, tools):
     """Everything for one run folder: the funnel, observation time, ending, the frozen readings and drop timing."""
@@ -490,6 +571,10 @@ def episode_row(run, t, tools):
     row['walks'] = walk_split(episode, t, f['t_lift'])
     row['tuck'] = tucked(episode, f['t_lift'])
     row['stance_required'] = stance_required(run)
+    row['loss'] = loss_class(episode, t, f['t_lift'], row['hold_end'], row['walks'], f['stages']['held_2s'])
+    row['hand_position'] = hand_position(episode, f['t_lift'])
+    row['layout'] = layout(episode)
+    row['counts'] = command_counts(episode, f['t_lift'])
     row['arena_any'] = any(s.get('arena_success') for s in episode['steps'])
     row['arena_first'] = next((s['time'] for s in episode['steps'] if s.get('arena_success')), None)
     for key, v in (('cut', cut), ('tail', full)):
@@ -691,6 +776,76 @@ def stance_table(cells):
     return out+['']
 
 
+def loss_table(cells, names):
+    """README (program D extras, item 1): failed episodes by where the box was lost."""
+    out = ['| 格 | 失败回合 | '+' | '.join(LOSS.values())+' | 冻结检查“张手之前一直拿着箱子”没过 |', '|---'*(len(LOSS)+3)+'|']
+    for name in names:
+        fails = {k: r for k, r in cells[name].items() if not r['frozen']['cut']['success']}
+        by = {i: sorted(k for k, r in fails.items() if r['loss'] == i) for i in LOSS}
+        kept = sum(1 for r in fails.values() if r['frozen']['cut']['check'] == 'kept the box until the hands opened')
+        out.append(f"| {name} | {len(fails)} | "+' | '.join(f"{len(v)}" + (f"（{'、'.join(v)}）" if v else '')
+                                                         for v in by.values())+f' | {kept} |')
+    return out+['']
+
+
+def hand_table(cells, name, ref):
+    """README (program D extras, item 2): per layout, the cell against the reference at the grip moment."""
+    out = [f'| 回合 | {name}：间距 / 目标间距 m | {name}：中点 往前 / 往左 / 往上 m | {name}：两手连线偏侧面 ° '
+           f'| {ref}：间距 / 目标间距 m | {ref}：中点 往前 / 往左 / 往上 m | {ref}：偏侧面 ° | 间距差（{name} − {ref}） '
+           '| 开局箱子位置相差 m |', '|---|---|---|---|---|---|---|---|---|']
+    keys = sorted(set(cells[name]) | set(cells[ref]))
+    col = {k: [] for k in ('a', 'b')}
+    show = lambda h: ('—', '—', '—') if h is None else (
+        f"{h['gap_m']:.3f} / {fmt(h['target_gap_m'], 3)}", f"{h['forward_m']:+.3f} / {h['left_m']:+.3f} / {h['up_m']:+.3f}",
+        f"{h['face_deg']:.1f}")
+    for k in keys:
+        a, b = (cells[name].get(k) or {}), (cells[ref].get(k) or {})
+        ha, hb = a.get('hand_position'), b.get('hand_position')
+        la, lb = a.get('layout'), b.get('layout')
+        moved = '—' if not (la and lb) else f"{float(np.linalg.norm(np.subtract(la['box'], lb['box']))):.4f}"
+        diff = '—' if not (ha and hb) else f"{ha['gap_m']-hb['gap_m']:+.3f}"
+        if ha:
+            col['a'].append(ha)
+        if hb:
+            col['b'].append(hb)
+        out.append(f"| {k} | "+' | '.join(show(ha))+' | '+' | '.join(show(hb))+f' | {diff} | {moved} |')
+    med = lambda hs, key: float(np.median([h[key] for h in hs if h[key] is not None])) if hs else None
+    m = {x: {key: med(col[x], key) for key in ('gap_m', 'target_gap_m', 'forward_m', 'left_m', 'up_m', 'face_deg')}
+         for x in col}
+    out.append(f"| 中位数 | {fmt(m['a']['gap_m'], 3)} / {fmt(m['a']['target_gap_m'], 3)} | {m['a']['forward_m']:+.3f} / "
+               f"{m['a']['left_m']:+.3f} / {m['a']['up_m']:+.3f} | {m['a']['face_deg']:.1f} | {fmt(m['b']['gap_m'], 3)} / "
+               f"{fmt(m['b']['target_gap_m'], 3)} | {m['b']['forward_m']:+.3f} / {m['b']['left_m']:+.3f} / "
+               f"{m['b']['up_m']:+.3f} | {m['b']['face_deg']:.1f} | {m['a']['gap_m']-m['b']['gap_m']:+.3f} | |")
+    return out+['']
+
+
+def d_fail_table(cells, name):
+    """README (program D extras, item 3)."""
+    out = ['| 回合 | 停在哪一关 | 截断：环 / 阶段 / 没过的检查 | 结束方式 | 合手 / 伸手 | 执行成 / 被拒 | 最后五条指令 |',
+           '|---|---|---|---|---|---|---|']
+    for k, r in cells[name].items():
+        if r['frozen']['cut']['success']:
+            continue
+        c, n = r['frozen']['cut'], r['counts']
+        out.append(f"| {k} | {first_failure(r)} | {c['link']} / {c['phase']} / {c['check'] or c['reason']} | {r['ending']} "
+                   f"| {n['close']} / {n['hand_pose']} | {n['executed']} / {n['refused']} | {'；'.join(n['last'])} |")
+    return out+['']
+
+
+def layout_table(cells, name, focus):
+    """README (program D extras, item 3): the start layout, every episode, with the rank of each focus episode."""
+    rows = {k: r['layout'] for k, r in cells[name].items() if r.get('layout')}
+    out = ['| 回合 | 箱子朝向偏桌边 ° | 最近桌沿 | 中心离桌沿 m | 侧面余量 m | 中心高 m | 余量从小到大排第几（共 %d） |' % len(rows),
+           '|---|---|---|---|---|---|---|']
+    order = sorted(rows, key=lambda k: rows[k]['margin_m'])
+    yaw_order = sorted(rows, key=lambda k: -rows[k]['yaw_fold_deg'])
+    for k, v in rows.items():
+        mark = '**' if k in focus else ''
+        out.append(f"| {mark}{k}{mark} | {v['yaw_fold_deg']:.1f}（偏得大排第 {yaw_order.index(k)+1}） | {v['edge']} "
+                   f"| {v['edge_m']:.3f} | {v['margin_m']:.3f} | {v['z_m']:.3f} | {order.index(k)+1} |")
+    return out+['']
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'FOLDER'), required=True)
@@ -698,6 +853,8 @@ def main():
     p.add_argument('--compare')
     p.add_argument('--extras', action='append', default=[], help='README program B extras for this cell')
     p.add_argument('--c-extras', nargs='+', metavar='NAME', help='README program C extras: the cell, then the cells to compare')
+    p.add_argument('--d-extras', nargs=3, metavar=('NAME', 'OTHER', 'REFERENCE'),
+                   help='README program D extras: the cell, the cell to set beside it, the reference cell')
     p.add_argument('--out', type=Path)
     a = p.parse_args()
     t, tools = thresholds(), {}
@@ -715,6 +872,14 @@ def main():
         text += [f'### 成功 / 失败对照两类老问题：{name}', ''] + old_problems_table(cells, name, others)
         text += [f'### Arena 判成、冻结判定没判成：{name}', ''] + arena_gap_table(cells, name)
         text += ['### STANCE_REQUIRED', ''] + stance_table(cells)
+    if a.d_extras:
+        name, other, ref = a.d_extras
+        text += ['### 失败回合按箱子在哪一步没的', ''] + loss_table(cells, [name, other, ref])
+        text += [f'### 两类老问题：{name}（并排 {other}、{ref}）', ''] + old_problems_table(cells, name, [other, ref])
+        text += [f'### 夹紧时的手位：{name} 对 {ref}', ''] + hand_table(cells, name, ref)
+        fails = [k for k, r in cells[name].items() if not r['frozen']['cut']['success']]
+        text += [f'### {name} 没成功的回合', ''] + d_fail_table(cells, name)
+        text += [f'### 开局布局：{name}', ''] + layout_table(cells, name, fails)
     text += ['### 每回合停在哪一关', ''] + episode_table(cells)
     print('\n'.join(text))
     if a.out:
