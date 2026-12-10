@@ -158,7 +158,8 @@ def per_episode(cells, keys):
         cols = []
         for n in names:
             e = cells[n][k]
-            moved, first = e['first_reach_box_moved_m'], e['arena_first_success_s']
+            # simulator clock (not from the loop's start, 1.45 s later): the clock of experiment 3's per-episode table
+            moved, first = e['first_reach_box_moved_m'], e['arena_first_success_sim_s']
             cols.append(f"{'成' if e['success'] else '败'} / {'' if e['success'] else e['link']} / "
                         f"{'—' if first is None else f'{first:.1f}'} / "
                         f"{'—' if moved is None else f'{100*moved:.1f}'} / {e['planner_refused']}")
