@@ -131,3 +131,27 @@ def test_judge_rows_and_wilson():
     assert summary([a, b, c])['arena_strict']['k'] == 1
     lo, hi = wilson(27, 30)
     assert abs(lo-0.744) < 0.002 and abs(hi-0.965) < 0.002
+
+
+def test_door_script_tuck3_fallback():
+    import json, pathlib
+    from kimodo_vla.agent.commands import validate
+    from exp8_scripted import DoorScript
+    opts = json.loads((pathlib.Path(__file__).parent/'exp8_harness.json').read_text())['commanders']['door_ref_tuck3']['options']
+    obs = {'robot': {'pelvis': [-1.6, 0.2, 0.78], 'heading_deg': 90.},
+           'objects': [{'name': 'doorway', 'from': [-2.57, 2.04, 0], 'to': [-1.47, 2.04, 0], 'through': [0, 1, 0]},
+                       {'name': 'door_state', 'handle_link_pos': [-1.636, 1.937, 0.904], 'leaf_link_pos': [-2.502, 2.014, .8],
+                        'latch_unlocked': True,
+                        'handle_box_min': [-1.802, 1.873, 0.889], 'handle_box_max': [-1.621, 2.038, 0.915]}]}
+    s, out = DoorScript(**opts), []
+    while (c := s.next(obs)) is not None:
+        validate(c, None, obs['robot']['pelvis'])
+        out.append(c)
+        obs['last_command'] = {'status': 'completed', 'command': c}
+        if c['type'] == 'hand_pose' and c['hands'].get('left', {}).get('palm') not in (None, [0., 0., -1.]):
+            obs['last_command']['status'] = 'planner_refused'   # the palm-forward chest pose is refused
+        if c['type'] == 'walk':
+            obs['robot']['pelvis'] = [obs['robot']['pelvis'][0]-c['left_m'], obs['robot']['pelvis'][1]+c['forward_m'], .78]
+    types = [c['type'] for c in out]
+    assert types[:8] == ['walk']+['hand_pose']*6+['hand'] and set(types[8:]) == {'walk'}
+    assert out[6]['hands']['right']['palm'] == [0., 0., -1.] and out[6]['hands']['right']['fingers'][0] < -0.99
