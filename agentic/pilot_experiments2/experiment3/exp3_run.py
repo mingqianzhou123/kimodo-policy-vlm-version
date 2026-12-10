@@ -11,6 +11,9 @@ exp3_eval_episodes.py together with --formal, and only once the configuration is
 are named exp3dev-<task>-<commander>-<tag>-s<seed>, or exp3eval-<task>-<commander>-<tag>-g<group>r<repeat>. A run that ends without Arena's verdict (the simulator
 crashed or hung) is moved to <runs>/infra-failed/ and tried again, so only played episodes count.
 Each run is judged afterwards with exp3_judge.py.
+
+Experiment 4 runs its ladder with the same runner: --config <its harness> --prefix exp4 (a configuration that
+extends this one; see kimodo_vla.agent.commander.load_config). Defaults are experiment 3's.
 """
 import argparse
 import json
@@ -25,7 +28,9 @@ import time
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]/'scripts'))  # agentic/scripts: paths.py and the launcher
-from paths import AGENTIC as ROOT, RUNS
+from paths import AGENTIC as ROOT, REPO, RUNS
+sys.path.insert(0, str(REPO))
+from kimodo_vla.agent.commander import load_config  # noqa: E402
 
 CONFIG = HERE/'exp3_harness.json'
 
@@ -78,7 +83,7 @@ def work(gpu, jobs, args, lock):
                 failed = RUNS/'infra-failed'/f'{run.name}-{int(time.time())}'
                 failed.parent.mkdir(exist_ok=True)
                 shutil.move(run, failed)
-            command = [sys.executable, 'scripts/run_oracle.py', '--run-id', name, '--command-loop', str(CONFIG),
+            command = [sys.executable, 'scripts/run_oracle.py', '--run-id', name, '--command-loop', str(args.config),
                        '--commander', args.commander, '--task', args.task, '--seed', str(seed), '--condition', args.condition,
                        *(['--episode-seed', str(episode['episode_seed']), '--repeat-idx', str(episode['repeat_idx'])] if episode else []),
                        '--sim-gpu', str(gpu), '--policy-gpu', str(gpu), '--share-policy-sim-gpu', '--steps', str(args.steps),
@@ -111,9 +116,12 @@ def main():
     p.add_argument('--vlm-model', type=Path)
     p.add_argument('--tries', type=int, default=2)
     p.add_argument('--refusals', type=int, default=30)
+    p.add_argument('--config', type=Path, default=CONFIG, help='Command-loop configuration (default: experiment 3\'s)')
+    p.add_argument('--prefix', default='exp3', help='Run folder prefix: <prefix>dev-... / <prefix>eval-...')
     p.add_argument('extra', nargs='*', help='Passed to run_oracle.py after --')
     a = p.parse_args()
-    config = json.loads(CONFIG.read_text())
+    a.config = a.config.resolve()
+    config = load_config(a.config)
     if a.commander not in config['commanders']:
         raise SystemExit(f'Unknown commander {a.commander!r}')
     jobs = queue.Queue()
@@ -124,7 +132,7 @@ def main():
         if any(e['task'] != a.task for e in episodes):
             raise SystemExit(f'The list holds episodes of another task than {a.task}')
         for e in episodes:
-            jobs.put((f"exp3eval-{a.task}-{a.commander}-{a.tag}-g{e['group_seed']}r{e['repeat_idx']:02d}", e['group_seed'], e))
+            jobs.put((f"{a.prefix}eval-{a.task}-{a.commander}-{a.tag}-g{e['group_seed']}r{e['repeat_idx']:02d}", e['group_seed'], e))
     else:
         # development seeds, and the untouched ones kept for checking a fixed rule on new layouts
         allowed = config['tasks'][a.task]['dev_seeds']+config['tasks'][a.task].get('check_seeds', [])
@@ -132,7 +140,7 @@ def main():
         if set(seeds)-set(allowed):
             raise SystemExit(f'Only development seeds of {a.task}: {allowed}')
         for seed in seeds:
-            jobs.put((f'exp3dev-{a.task}-{a.commander}-{a.tag}-s{seed}', seed, None))
+            jobs.put((f'{a.prefix}dev-{a.task}-{a.commander}-{a.tag}-s{seed}', seed, None))
     lock = threading.Lock()
     threads = [threading.Thread(target=work, args=(gpu, jobs, a, lock)) for gpu in a.gpus]
     for t in threads:

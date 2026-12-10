@@ -12,6 +12,12 @@ while the commander thinks (it waits for the reply).
 The episode ends when the commander says ``done``, when a budget runs out (commands, commander
 calls, refused replies in a row, simulated time), or when Arena ends it (its own success check,
 a fall, or the step limit). The response's ``command_loop.end`` asks the simulator to stop.
+
+Two hooks for a commander that mixes sources (experiment 4's replacement ladder), both inert for the plain
+commanders: a record with ``budget_exempt`` (a command the reference policy issued, not the model) counts toward
+no command or call budget, and a record with ``not_executed`` (a valid command whose kind the ladder has taken
+away from the model) is logged and fed back like a planner refusal, without running. A commander with ``bind``
+is given the loop once.
 """
 import time
 from pathlib import Path
@@ -64,6 +70,8 @@ class CommandLoopPolicy:
         self.fk = fk if fk is not None else planner.fk
         self.meta = meta or {}
         self.reset(seed)
+        if hasattr(commander, 'bind'):
+            commander.bind(self)
 
     def reset(self, seed=None):
         self.seed = 1000 if seed is None else int(seed)
@@ -71,6 +79,9 @@ class CommandLoopPolicy:
         self.hands = np.zeros(2)
         self.active = self.ended = None
         self.index = self.calls = self.refused = 0
+        # what the budgets count: every command and call, except those a record marks budget_exempt
+        self.counted_commands = self.counted_calls = 0
+        self.exempt, self.not_executed = False, None
         self.last = self.last_error = None
         self.recent = []
         self.capture_asked = False
@@ -109,7 +120,7 @@ class CommandLoopPolicy:
         used = obs['time']-self.start_time
         left = None if self.budgets['max_episode_s'] is None else self.budgets['max_episode_s']-used
         return {'task': self.task_text, 'time_s': used,
-                'budget': {'commands_left': self.budgets['max_commands']-self.index, 'time_left_s': left},
+                'budget': {'commands_left': self.budgets['max_commands']-self.counted_commands, 'time_left_s': left},
                 'robot': {'pelvis': state['root'], 'heading_deg': state['yaw_deg'], 'torso_pitch_deg': state['torso_pitch_deg'],
                           'wrists': {s: {k: state['wrists'][s][k] for k in ('position', 'palm', 'fingers')} for s in SIDES},
                           'hands': {s: 'closed' if c else 'open' for s, c in zip(SIDES, closed)}},
@@ -143,32 +154,40 @@ class CommandLoopPolicy:
                      'measured_error': row['measured_error']}
         self.active = None
 
-    def launch(self, command, source, samples, obs):
+    def launch(self, command, source, samples, obs, not_executed=None):
         index = self.index
         self.index += 1
+        if not self.exempt:
+            self.counted_commands += 1
         context = {'history': self.history, 'hands': self.hands, 'heading': self.heading,
-                   'folder': self.run/'loop'/f'cmd-{index:03d}', 'seed': self.seed*1000+index, 'new_samples': len(samples)}
+                   'folder': self.run/'loop'/f'cmd-{index:03d}', 'seed': self.seed*1000+index, 'new_samples': len(samples),
+                   'index': index}
         states = end_states(obs, self.fk)
         try:
+            if not_executed:
+                raise ValueError(f'not executed: {not_executed}')
             info = self.planner.start(command, context)
         except ValueError as exc:
             # A valid command the planner cannot carry out (e.g. a posture outside the joint limits from where the
             # robot stands): logged as refused by the planner, the body holds, and the commander is asked again.
             row = {'index': index, 'type': command['type'], 'time': obs['time'], 'command': command, 'source_call': source,
-                   'target': {}, 'measured': states['measured'], 'reference': states['reference']}
+                   'target': {}, 'measured': states['measured'], 'reference': states['reference'],
+                   **({'budget_exempt': True} if self.exempt else {})}
             self.log.command({'kind': 'start', **row})
             self.log.command({'kind': 'end', **row, 'duration_s': 0., 'status': 'planner_refused', 'error': str(exc)[:500],
                               'hands_closed': hands_closed(obs), 'measured_error': {}, 'reference_error': {}})
             self.last = {'command': command, 'status': 'planner_refused', 'error': str(exc)[:500]}
             # The planner's reason goes back to the commander as it is, like a refused reply (the prompt's
             # {error}); it does not count toward max_refused_in_row (the reply itself was valid).
-            self.last_error = f'planner_refused: {str(exc)[:500]}'
+            # A command the ladder did not execute is reported as such (not_executed), not as the planner's refusal.
+            self.last_error = str(exc)[:500] if not_executed else f'planner_refused: {str(exc)[:500]}'
             self.recent.append(command['type'])
             return False
         self.hands = np.asarray([float(h) for h in info['hands_closed']])
         self.active = {'index': index, 'command': command, 'time': obs['time'], 'target': info['target']}
         self.log.command({'kind': 'start', 'index': index, 'type': command['type'], 'time': obs['time'], 'command': command,
                           'source_call': source, 'target': info['target'], 'plan': info.get('plan'),
+                          **({'budget_exempt': True} if self.exempt else {}),
                           'hands_closed_before': hands_closed(obs), 'measured': states['measured'],
                           'reference': states['reference']})
         self.recent.append(command['type'])
@@ -179,13 +198,17 @@ class CommandLoopPolicy:
         observation = self.observation(obs, truth)
         image = self.image(vision) if self.commander.needs_image else None
         while True:
-            if self.calls >= self.budgets['max_commander_calls']:
+            if self.counted_calls >= self.budgets['max_commander_calls']:
                 self.end('commander_call_budget', obs)
                 return None, None
             begin = time.perf_counter()
             record = self.commander.next(observation, image, self.last_error)
             call = self.calls
             self.calls += 1
+            self.exempt = bool(record.get('budget_exempt'))
+            if not self.exempt:
+                self.counted_calls += 1
+            self.not_executed = record.get('not_executed')
             self.log.vlm({'call': call, 'time': obs['time'], 'wall_s': time.perf_counter()-begin,
                           'image': vision['capture_path'] if vision else None, 'observation': observation,
                           'refusal_note': self.last_error, **record})
@@ -228,7 +251,7 @@ class CommandLoopPolicy:
             count = int(np.clip(round((self.hold_until-obs['time'])*50), 1, 25))
             return self.respond(obs, hold_rows(obs, self.heading, count, self.hands))
         used = obs['time']-self.start_time
-        if self.index >= self.budgets['max_commands']:
+        if self.counted_commands >= self.budgets['max_commands']:
             self.end('command_budget', obs)
         elif self.budgets['max_episode_s'] is not None and used >= self.budgets['max_episode_s']:
             self.end('time_budget', obs)
@@ -243,7 +266,7 @@ class CommandLoopPolicy:
         if command['type'] == 'done':
             self.end('commander_done', obs)
             return self.respond(obs, hold_rows(obs, self.heading, 25, self.hands))
-        if not self.launch(command, call, samples, obs):
+        if not self.launch(command, call, samples, obs, self.not_executed):
             return self.respond(obs, hold_rows(obs, self.heading, 5, self.hands))
         rows = self.planner.chunk(request)
         if rows is None:      # nothing to do (a toggle that is already over): hold a moment, decide again
