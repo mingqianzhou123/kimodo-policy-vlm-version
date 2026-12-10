@@ -1,0 +1,193 @@
+"""Offline tests of experiment 7 (no simulator): the squat probe's command sequence, the step-1 table, the low-box
+geometry and the launcher option."""
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+HERE = Path(__file__).resolve().parent
+AGENTIC = HERE.parents[1]
+sys.path.insert(0, str(AGENTIC))
+sys.path.insert(0, str(AGENTIC/'scripts'))
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f'exp7_{name}', HERE/f'{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+scripted, table = load('exp7_scripted'), load('exp7_squat_table')
+from kimodo_vla.agent.commands import validate, wrist_rotation  # noqa: E402
+
+
+class FakeBody:
+    """Carries out the probe's commands: the pelvis goes where it is told; a reach for a box centre at or above
+    ``reach_floor(height, pitch)`` arrives exactly, 0.08 m above it lands 10 cm short, lower still is refused."""
+
+    def __init__(self, reach_floor, fall_at=None):
+        self.reach_floor, self.fall_at = reach_floor, fall_at
+        self.t, self.height, self.pitch = 0., .78, 0.
+        self.pelvis = [-1.6, -5.0]
+        rest = wrist_rotation('left', [0, -1, 0], [1, 0, 0])
+        self.wrists = {s: {'position': [-1.5, -4.8 if s == 'left' else -5.2, .75], 'rotation': rest if s == 'left' else
+                           wrist_rotation('right', [0, 1, 0], [1, 0, 0])} for s in ('left', 'right')}
+        self.commands, self.steps, self.last, self.index = [], [], None, 0
+
+    def observation(self):
+        wrists = {}
+        for s, w in self.wrists.items():
+            r = np.asarray(w['rotation'])
+            wrists[s] = {'position': list(w['position']), 'palm': (-r[:, 1] if s == 'left' else r[:, 1]).tolist(), 'fingers': r[:, 0].tolist()}
+        return {'time_s': self.t, 'robot': {'pelvis': self.pelvis+[self.height], 'heading_deg': 0., 'torso_pitch_deg': self.pitch,
+                                            'wrists': wrists}, 'objects': [], 'last_command': self.last}
+
+    def state(self):
+        return {'root': self.pelvis+[self.height], 'pelvis_height_m': self.height, 'torso_pitch_deg': self.pitch,
+                'wrists': {s: {'position': list(w['position']), 'rotation': np.asarray(w['rotation']).tolist()} for s, w in self.wrists.items()}}
+
+    def step(self, seconds):
+        for _ in range(int(round(seconds/.1))):
+            self.t += .1
+            fallen = self.fall_at is not None and self.t >= self.fall_at
+            self.steps.append({'time': self.t, 'root_pos': self.pelvis+[self.height], 'tilt_deg': 2.+self.pitch/10,
+                               'fallen': fallen, 'other_contacts_n': {}})
+
+    def run(self, command):
+        command = validate(command)
+        i, self.index = self.index, self.index+1
+        start = {'kind': 'start', 'index': i, 'type': command['type'], 'time': self.t, 'command': command, 'target': {},
+                 'measured': self.state(), 'reference': self.state()}
+        status, error = 'completed', None
+        if command['type'] == 'pelvis_height':
+            self.height = command['height_m']
+            seconds = 1.5
+        elif command['type'] == 'torso_pitch':
+            self.pitch = command['pitch_deg']
+            seconds = 1.5
+        elif command['type'] == 'hand_pose':
+            goals = {s: {'position': h['position'], 'rotation': wrist_rotation(s, h['palm'], h['fingers']).tolist()}
+                     for s, h in command['hands'].items()}
+            start['target'] = {'wrists': goals}
+            z = np.mean([g['position'][2] for g in goals.values()])-table.WRIST_ABOVE_CENTRE
+            floor = self.reach_floor(self.height, self.pitch)
+            if z < floor-.08-1e-9:
+                status, error, seconds = 'planner_refused', 'HITCH refused: out of reach', 0.
+            else:
+                short = 0. if z >= floor-1e-9 else .10
+                for s, g in goals.items():
+                    self.wrists[s] = {'position': (np.asarray(g['position'])+[0, 0, short]).tolist(), 'rotation': g['rotation']}
+                seconds = 1.5
+        else:
+            seconds = .6
+        self.commands.append(start)
+        self.step(seconds)
+        self.commands.append({'kind': 'end', 'index': i, 'type': command['type'], 'time': self.t, 'status': status,
+                              'error': error, 'measured': self.state(), 'reference': self.state()})
+        self.last = {'command': command, 'status': status}
+
+    def play(self, probe, limit=200):
+        for _ in range(limit):
+            command = probe.next(self.observation())
+            if command is None:
+                return
+            self.run(command)
+        raise AssertionError('the probe did not end')
+
+    def write(self, folder):
+        (folder/'loop').mkdir(parents=True)
+        (folder/'loop'/'commands.jsonl').write_text('\n'.join(json.dumps(c) for c in self.commands))
+        (folder/'loop'/'steps.jsonl').write_text('\n'.join(json.dumps(s) for s in self.steps))
+
+
+def floor_rule(height, pitch):
+    """Lower pelvis and more lean reach lower (a made-up body for the test)."""
+    return round(.45-(.78-height)*.5-pitch/45*.2, 3)
+
+
+def test_probe_ladder_and_table(tmp_path):
+    body = FakeBody(floor_rule)
+    probe = scripted.SquatProbe(height_m=.50)
+    body.play(probe)
+    kinds = [c['type'] for c in body.commands if c['kind'] == 'start']
+    assert kinds[0] == 'pelvis_height' and kinds[-1] == 'pelvis_height' and kinds.count('torso_pitch') == 4   # 15, 30, 45, back to 0
+    body.write(tmp_path/'run')
+    rows = table.cells(tmp_path/'run')
+    assert [r['pitch_commanded'] for r in rows] == [0., 15., 30., 45.]
+    for r in rows:
+        floor = floor_rule(.50, r['pitch_commanded'])
+        expect = min((z for z in scripted.PROBE_BOX_Z if z >= floor-1e-9), default=None)
+        assert r['lowest_box_z_arrived'] == pytest.approx(expect, abs=2e-3)
+        assert r['height']['commanded'] == .50 and not r['fallen']
+        if r['first_not_arrived'] is not None:
+            assert r['first_not_arrived']['why'] in ('planner_refused', 'not arrived')
+    text = table.table(rows)
+    assert text.count('\n') == 2+len(rows)-1
+
+
+def test_probe_stops_a_ladder_at_the_first_failure_and_raises_hands_first():
+    body = FakeBody(lambda h, p: .40)
+    body.play(scripted.SquatProbe(height_m=.70, pitches_deg=(0, 15)))
+    reaches = [box for c in body.commands if c['kind'] == 'start' and c['type'] == 'hand_pose'
+               for box in [round(np.mean([g['position'][2] for g in c['target']['wrists'].values()])-table.WRIST_ABOVE_CENTRE, 3)]]
+    # 0.555, 0.405 arrive; 0.33 lands short (ladder stops); hands back to 0.555; same for lean 15
+    assert reaches == [.555, .405, .33, .555, .555, .405, .33, .555]
+
+
+def test_probe_needs_the_start_facing_x():
+    body = FakeBody(floor_rule)
+    obs = body.observation()
+    obs['robot']['heading_deg'] = 30.
+    with pytest.raises(ValueError):
+        scripted.SquatProbe().next(obs)
+
+
+def test_stand_still_holds_then_ends():
+    s = scripted.StandStill(hold_s=1.0)
+    assert s.next({'time_s': 3.0}) == scripted.HOLD
+    assert s.next({'time_s': 3.6}) == scripted.HOLD
+    assert s.next({'time_s': 4.1}) is None
+
+
+def test_low_box_geometry():
+    from arena.low_box import check_spec, ground_gap, moved_origin, stand_bounds, stand_pose
+    spec = check_spec({'stand_top_m': .30, 'shift_m': .45})
+    origin = moved_origin([-.50, -4.6, .745], spec)
+    assert origin == pytest.approx([-.95, -4.6, .302])
+    centre = stand_pose(origin, spec)
+    low, high = stand_bounds(centre, spec)
+    assert low == pytest.approx([-1.10, -4.75, 0.]) and high == pytest.approx([-.80, -4.45, .30])
+    assert stand_pose(moved_origin([-.5, -4.6, .745], check_spec({'stand_top_m': 0., 'shift_m': .45})),
+                      check_spec({'stand_top_m': 0., 'shift_m': .45})) is None
+    assert ground_gap([0, 0, 0], [1, 1, 1], [2, 0, 0], [3, 1, 1]) == pytest.approx(1.)
+    assert ground_gap([0, 0, 0], [1, 1, 1], [.5, .5, 0], [3, 1, 1]) == 0.
+    for bad in ({'stand_top_m': -.1, 'shift_m': .45}, {'stand_top_m': .3, 'shift_m': 1.5}):
+        with pytest.raises(ValueError):
+            check_spec(bad)
+
+
+def test_launcher_low_box_option(tmp_path):
+    from run_oracle import parse_args
+    config = tmp_path/'c.json'
+    config.write_text('{}')
+    base = ['--run-id', 'x', '--command-loop', str(config), '--commander', 'c', '--task', 'pp_box']
+    assert parse_args(base).low_box is None
+    assert parse_args(base+['--low-box', '.3', '.45']).low_box == [.3, .45]
+    with pytest.raises(ValueError):
+        parse_args(base+['--low-box', '.9', '.45'])
+    with pytest.raises(ValueError):
+        parse_args(['--run-id', 'x', '--command-loop', str(config), '--commander', 'c', '--task', 'sit_sofa', '--low-box', '.3', '.45'])
+
+
+def test_harness_loads():
+    from kimodo_vla.agent.commander import load_config
+    probe = load_config(HERE/'exp7_probe_harness.json')
+    assert probe['budgets']['max_commands'] == 90
+    assert {'squat_h070', 'squat_h060', 'squat_h050', 'squat_h045', 'squat_h040', 'stand_still', 'scripted_hitch_main2',
+            'codex_gpt'} <= set(probe['commanders'])
+    main = load_config(HERE/'exp7_harness.json')
+    assert main['budgets']['max_commands'] == 40   # the probe's wider budget stays in the probe's file

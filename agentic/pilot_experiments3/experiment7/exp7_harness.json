@@ -1,0 +1,18 @@
+{
+ "_about": "Experiment 7 (third pilot batch): the low box. Built on experiment 5's harness (extends): tasks, budgets, limits, planner and every commander of experiments 3-5 come from there unchanged; only the commanders below are added. Rules in experiment7/README.md.",
+ "extends": "../../pilot_experiments2/experiment5/exp5_harness.json",
+ "commanders": {
+  "stand_still": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "StandStill",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "hold_s": 10.0
+   },
+   "_about": "Step 2's scene check: the hands stay open 10 s, nothing else; whether the moved box and its stand stay put."
+  }
+ }
+}

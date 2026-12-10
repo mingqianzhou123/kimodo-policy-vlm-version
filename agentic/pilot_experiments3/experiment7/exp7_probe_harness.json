@@ -1,0 +1,155 @@
+{
+ "_about": "Experiment 7, step 1 only: the squat probe (exp7_scripted.SquatProbe), one commander per pelvis height. Extends exp7_harness.json; only the command budget is wider (a probe episode sends up to about 60 commands, most of them 0.6 s holds). Not used for any other step.",
+ "extends": "exp7_harness.json",
+ "budgets": {
+  "max_commands": 90,
+  "max_commander_calls": 120
+ },
+ "commanders": {
+  "squat_h070": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.7,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "ahead_m": 0.45,
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76
+   }
+  },
+  "squat_h060": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.6,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "ahead_m": 0.45,
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76
+   }
+  },
+  "squat_h050": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.5,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "ahead_m": 0.45,
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76
+   }
+  },
+  "squat_h045": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.45,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "ahead_m": 0.45,
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76
+   }
+  },
+  "squat_h040": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.4,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "ahead_m": 0.45,
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76
+   }
+  }
+ }
+}

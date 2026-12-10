@@ -218,6 +218,14 @@ class Hooks:
             scene = json.loads((self.run/'grasp-scene.json').read_text())
             table = next(c for c in scene['colliders_near_box'] if 'PackingTable' in c['path'])
             objects.append(region('table', table['min'], table['max'], top_z=table['max'][2]))
+            low = self.run/'low-box.json'   # third pilot batch, experiment 7 (--low-box): the stand under the moved box
+            if low.exists():
+                record = json.loads(low.read_text())
+                stand = record.get('stand')
+                if stand:
+                    objects.append(region('low_stand', stand['min'], stand['max'], top_z=stand['top_z'],
+                                          note='fixed stand the box starts on'))
+                extra['low_box'] = record
             surfaces = self.rewards._get_shelf_support_surfaces_world(self.env)[0]
             base = min(s[4] for s in surfaces)
             target_top = base+self.rewards._SHELF_ACTIVE_LAYER_Z_FROM_BASE_M

@@ -91,6 +91,10 @@ def parse_args(argv=None):
     p.add_argument('--done-tail-s',type=float,default=0.,help='With --command-loop (experiment 5): after the commander says '
         'done, keep the episode going this many seconds with the body held and the commander not asked, then end '
         '(kimodo_vla/agent/loop.py done_tail_s). Default 0: end at done, as before')
+    p.add_argument('--low-box',type=float,nargs=2,metavar=('STAND_TOP_M','SHIFT_M'),help='With --command-loop --task pp_box '
+        '(third pilot batch, experiment 7): after Arena places the box, move it SHIFT_M toward the robot (-x) and set it '
+        'on a fixed 0.30 m square stand whose top is STAND_TOP_M (0: on the floor) before the robot settles '
+        '(agentic/arena/low_box.py). Default: off, the box stays where Arena put it')
     p.add_argument('--grasp-loop',action='store_true',help='Blocking grasp rounds on the box: latch its pose, wait, '
         'walk, reach, close both hands on measured arrival, lift; retry until success, fall or the step limit')
     p.add_argument('--latch-delay-steps',type=int,default=75,help='Control steps each round waits after latching the box pose')
@@ -194,6 +198,11 @@ def parse_args(argv=None):
         if not a.command_loop.is_file():raise FileNotFoundError(a.command_loop)
         if a.after_success_steps<0:raise ValueError('--after-success-steps must be >= 0')
         if a.done_tail_s<0:raise ValueError('--done-tail-s must be >= 0')
+        if a.low_box:
+            if str(ROOT) not in sys.path:sys.path.insert(0,str(ROOT))
+            from arena.low_box import check_spec
+            if a.task!='pp_box':raise ValueError('--low-box moves the P&PBox box: --task pp_box')
+            check_spec({'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]})
         if a.tracker not in TRACKERS:
             raise SystemExit(f'Tracker {a.tracker!r} is not wired into this launcher yet (wired: {sorted(TRACKERS)})')
         a.dynamics_profile=a.dynamics_profile or 'actuator'   # the aligned actuators of every walking and grasping run
@@ -332,6 +341,7 @@ def main():
     if a.command_loop:env.update(COMMAND_LOOP='1',COMMAND_TASK=a.task)
     attach=command_attach(a) if a.command_loop else None
     if attach:env['COMMAND_ATTACH']=json.dumps(attach)
+    if a.command_loop and a.low_box:env['KVLA_LOW_BOX']=json.dumps({'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]})
     if a.command_loop and command_vision(a):env.update(COMMAND_VISION='1',ENABLE_DEPTH='1')
     if a.carry_goal:env['KVLA_GRASP_KEEP_RUNNING']='1'   # success no longer ends the episode
     if hammer:env['GRASP_TASK']='hammer'
@@ -482,6 +492,7 @@ def main():
         max_steps=a.steps,
         vlm_model=str(a.vlm_model) if a.vlm_model else None,attach_box=attach)
     if a.command_loop and a.done_tail_s:record['done_tail_s']=a.done_tail_s
+    if a.command_loop and a.low_box:record['low_box']={'stand_top_m':a.low_box[0],'shift_m':a.low_box[1]}
     record['arena_sha256']={f:sha(arena/f) for f in (
         'action_provider/action_provider_sonic.py','action_provider/vla_robot_current_local_runtime_v3.py',
         'tasks/common_test_config/base_test/pp_box_sonic_test.yaml')+((TASKS[a.task][1],) if a.task!='pp_box' else ())}
