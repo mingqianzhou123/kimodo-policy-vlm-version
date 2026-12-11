@@ -209,3 +209,53 @@ def test_unlock_during():
     assert unlock_during(rows, cmds({'type': 'walk'}), 0.92) == 'walking'
     assert unlock_during(rows, [], 0.92) == 'between'
     assert unlock_during([{'time': 0, 'door': {'latch_unlocked': False}}], [], 0.92) == 'never'
+
+
+def test_door_codex_is_experiment5_codex_cell():
+    """Step 4: the model cell is experiment 5's codex_gpt with only the task changed (same page, model, limits)."""
+    from kimodo_vla.agent.commander import fill, load_prompt
+    mine = load_config(HERE/'exp8_harness.json')['commanders']['door_codex']
+    exp5 = load_config(HERE/'../../pilot_experiments2/experiment5/exp5_harness.json')['commanders']['codex_gpt']
+    for key in ('kind', 'limits', 'planner', 'backend', 'max_tokens', 'api'):
+        assert mine[key] == exp5[key], key
+    assert (Path(mine['_dir'])/mine['page']).resolve() == (Path(exp5['_dir'])/exp5['page']).resolve()
+    task = load_config(HERE/'exp8_harness.json')['tasks']['open_door']['task_text']
+    for fact in ('push door', 'leaf_link_pos', '-20', '60', '36 seconds'):
+        assert fact in task
+    prompt = fill(load_prompt(Path(mine['_dir'])/mine['page']), {'task': task, 'time_s': 0.6})
+    assert task in prompt and 'Reply with one JSON command.' in prompt
+
+
+def _run_folder(tmp_path, name, success, times, success_at=None, done=None, end='arena_ended'):
+    run = tmp_path/name
+    (run/'loop').mkdir(parents=True)
+    (run/'episode.json').write_text(json.dumps({'success': success}))
+    rows = [{'time': t, 'arena_success': success_at is not None and t >= success_at} for t in times]
+    (run/'loop'/'steps.jsonl').write_text(''.join(json.dumps(r)+'\n' for r in rows))
+    (run/'loop'/'vlm.jsonl').write_text(json.dumps({'error': None, 'input_tokens': 10, 'output_tokens': 2,
+                                                    'latency_s': 3.}) + '\n')
+    (run/'loop'/'commands.jsonl').write_text(json.dumps({'kind': 'end', 'status': 'completed'})+'\n')
+    (run/'loop'/'summary.json').write_text(json.dumps({'end_reason': end, 'arena_failure_reason': 'success' if success else 'timeout'}))
+    if done is not None:
+        (run/'loop'/'done.json').write_text(json.dumps({'done_time': done, 'done_tail_s': 6.}))
+    return run
+
+
+def test_model_readings_cut_tail_and_ended_before_done(tmp_path):
+    from exp8_judge import model_readings
+    a = model_readings(_run_folder(tmp_path, 'a', True, [1., 2., 3.], success_at=3.))
+    assert a['cut'] and a['tail'] and a['ended_before_done'] and not a['said_done'] and a['end'] == 'arena_success'
+    b = model_readings(_run_folder(tmp_path, 'b', True, [1., 2., 3., 6.], success_at=6., done=2.))
+    assert not b['cut'] and b['tail'] and not b['ended_before_done'] and b['said_done']
+    c = model_readings(_run_folder(tmp_path, 'c', False, [1., 2., 8.], done=2., end='commander_done'))
+    assert not c['cut'] and not c['tail'] and c['end'] == 'commander_done'
+    assert a['calls'] == 1 and a['input_tokens'] == 10 and a['commands'] == 1
+
+
+def test_paired_threshold_against_reference():
+    from exp8_judge import paired
+    ref = {i: True for i in range(30)}
+    assert paired(ref, {i: i < 22 for i in range(30)})['verdict'] == 'a_higher'
+    assert paired(ref, {i: i < 23 for i in range(30)})['verdict'] == 'no_difference_measured'
+    both = paired(ref, dict(ref))
+    assert both['verdict'] == 'no_difference_measured' and both['p'] == 1.

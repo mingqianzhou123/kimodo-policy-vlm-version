@@ -5,6 +5,12 @@ Main reading = Arena's own strict verdict (``episode.json`` success). Side readi
 was running when the latch opened (``unlock_during``, from ``loop/commands.jsonl``): ``placing`` (a hand_pose whose
 wrist targets are all above the lever's top at the start), ``pressing`` (a hand_pose with a wrist target at or below
 it), ``walking``, another command type, ``between`` (no command running) or ``never``.
+For the model cell (step 4, ``door_codex`` with the 6 s idle tail after done): ``model_readings`` adds the two
+readings - ``cut`` (main: Arena's strict success at or before the moment the model said done, or with no done at all
+because Arena ended the episode at success first) and ``tail`` (strict success at any time, i.e. also during the 6 s
+after done) - ``ended_before_done`` (Arena ended the episode at success before the model said done; counted as
+success by Arena, listed apart), the end reason and the model's usage; ``paired`` compares two cells episode by
+episode (exact McNemar) against the threshold in ``exp8_thresholds.json`` (``model_cell.gap``).
 Usage: python exp8_judge.py <run folder> [...]   (prints one JSON line per run, then the summary)
 """
 import json
@@ -72,6 +78,60 @@ def judge(run):
     top = next(o['max'][2] for o in scene['objects'] if o['name'] == 'door_handle')
     return {'run': run.name, 'seed': episode.get('episode_seed'), **judge_rows(episode.get('success'), rows),
             'unlock_during': unlock_during(rows, commands, top)}
+
+
+def model_readings(run):
+    """Step 4: the two readings, the end, and the model's usage for one run folder (see the module docstring)."""
+    run = Path(run)
+    loop = run/'loop'
+    episode = json.loads((run/'episode.json').read_text())
+    rows = [json.loads(l) for l in (loop/'steps.jsonl').read_text().splitlines() if l.strip()]
+    calls = [json.loads(l) for l in (loop/'vlm.jsonl').read_text().splitlines() if l.strip()] if (loop/'vlm.jsonl').exists() else []
+    ends = [json.loads(l) for l in (loop/'commands.jsonl').read_text().splitlines() if l.strip()]
+    summ = json.loads((loop/'summary.json').read_text()) if (loop/'summary.json').exists() else {}
+    done = json.loads((loop/'done.json').read_text())['done_time'] if (loop/'done.json').exists() else None
+    success = bool(episode.get('success'))
+    t_success = next((r['time'] for r in rows if r.get('arena_success')), rows[-1]['time'] if success and rows else None)
+    cut = success and (done is None or t_success <= done+1e-6)
+    end = summ.get('end_reason')
+    if end == 'arena_ended':
+        end = f"arena_{summ.get('arena_failure_reason')}"
+    return {'cut': cut, 'tail': success, 'said_done': done is not None, 'done_time': done, 'success_time': t_success,
+            'ended_before_done': success and done is None, 'end': end,
+            'calls': len(calls), 'invalid': sum(c.get('error') is not None for c in calls),
+            'codex_failures': sum(bool(c.get('codex_failure') or c.get('infra_failure')) for c in calls),
+            'non_message_items': sum(len(c.get('non_message_items') or []) for c in calls),
+            'commands': sum(c['kind'] == 'end' for c in ends),
+            'refused': sum(c['kind'] == 'end' and c.get('status') == 'planner_refused' for c in ends),
+            'input_tokens': sum(c.get('input_tokens') or 0 for c in calls),
+            'output_tokens': sum(c.get('output_tokens') or 0 for c in calls),
+            'model_wall_s': sum(c.get('latency_s') or 0 for c in calls)}
+
+
+def mcnemar_exact(b, c):
+    """Two-sided exact McNemar p for b and c discordant pairs (binomial, p = 0.5); as experiment 4's."""
+    n = b+c
+    if n == 0:
+        return 1.
+    return min(1., 2*sum(math.comb(n, i) for i in range(min(b, c)+1))/2**n)
+
+
+def paired(a, b):
+    """Two cells over the same episodes (dicts episode -> success). Returns counts, the discordant pairs, the exact
+    McNemar p and the verdict by the rule written before the run (model_cell.gap): 'a_higher' / 'b_higher' when the
+    difference is above the gap in points and p is below alpha, else 'no_difference_measured' (never 'the same')."""
+    keys = sorted(set(a) & set(b))
+    n = len(keys)
+    ka, kb = sum(bool(a[k]) for k in keys), sum(bool(b[k]) for k in keys)
+    only_a = sum(bool(a[k]) and not b[k] for k in keys)
+    only_b = sum(bool(b[k]) and not a[k] for k in keys)
+    p = mcnemar_exact(only_a, only_b)
+    gap = THRESHOLDS['model_cell']['gap']
+    diff = 100*(ka-kb)/n if n else 0.
+    verdict = 'no_difference_measured'
+    if abs(diff) > gap['points'] and p < gap['alpha']:
+        verdict = 'a_higher' if diff > 0 else 'b_higher'
+    return {'n': n, 'a': ka, 'b': kb, 'only_a': only_a, 'only_b': only_b, 'diff_points': diff, 'p': p, 'verdict': verdict}
 
 
 def summary(results):
