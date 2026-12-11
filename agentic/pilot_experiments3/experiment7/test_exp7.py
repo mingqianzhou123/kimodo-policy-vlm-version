@@ -386,3 +386,32 @@ def test_stance_tolerance_option_and_t045_entry():
     from kimodo_vla.agent.commander import load_config
     o = load_config(HERE/'exp7_harness.json')['commanders']['squat_at_stance_t045']['options']
     assert (o['squat_height_m'], o['low_stance_m'], o['stance_tol_m']) == (.5, .4, .02)
+
+
+def test_face_box_turns_and_grasps_square_to_the_box():
+    """face_box (12-11, step 3): turn to the box face nearest +x; the grasp is the +x grasp turned with it."""
+    yaw = np.radians(30.)
+    quat = [float(np.cos(yaw/2)), 0., 0., float(np.sin(yaw/2))]
+
+    def obs(pelvis, heading_deg):
+        o = low_observation(pelvis, box_z=.555)
+        o['robot']['heading_deg'] = heading_deg
+        o['objects'][0].update(quat_wxyz=quat, yaw_deg=30.)
+        return o
+    s = scripted.LowPickScript('pp_box', **main2_options(), squat_height_m=.5, low_stance_m=.4, face_box=True)
+    first = s.next(obs([-1.6, -5.0], 0.))
+    assert first['type'] == 'turn' and first['left_deg'] == pytest.approx(30.)
+    box = np.array([-.95, -4.6])
+    stance = box-.4*np.array([np.cos(yaw), np.sin(yaw)])
+    assert s.next(obs(list(stance), 30.))['type'] == 'pelvis_height'
+    over = s.next(obs(list(stance), 30.))
+    validate(over)
+    left, right = (np.asarray(over['hands'][k]['position']) for k in ('left', 'right'))
+    across = (left-right)[:2]/np.linalg.norm((left-right)[:2])
+    assert across == pytest.approx([-np.sin(yaw), np.cos(yaw)], abs=1e-6)   # jaws square to the turned box
+    mid = (left+right)[:2]/2-box
+    assert abs(float(np.dot(mid, across))) < 1e-6   # centred on the box
+    assert over['hands']['left']['palm'] == pytest.approx([np.sin(yaw), -np.cos(yaw), 0.], abs=1e-6)
+    # the same box faced from +x (face_box off) is gripped on two rear faces instead
+    plain = scripted.LowPickScript('pp_box', **main2_options(), squat_height_m=.5, low_stance_m=.4)
+    assert plain.approach_yaw(obs([-1.6, -5.0], 0.)['objects'][0]) == 0.

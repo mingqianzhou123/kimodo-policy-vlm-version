@@ -38,7 +38,8 @@
     "low_stance_m": 0.4,
     "low_lift_m": 0.08,
     "stand_height_m": 0.76,
-    "posture_order": "squat_first"
+    "posture_order": "squat_first",
+    "face_box": true
    },
    "_about": "Step 3: scripted_hitch_main2's options unchanged plus the low pick (exp7_scripted.LowPickScript). Low-pick values = the tier that passed step 2's third round (12-11 13:45): box centre 0.555 on the 0.10 m column, stance 0.40 m behind the box centre, pelvis 0.50, no lean command; walk-to tolerance 4 cm (the default: the 2 cm of the third round only added four small backward walks that did not move the robot, README). Tuned on development seeds only; changes are logged in README."
   },

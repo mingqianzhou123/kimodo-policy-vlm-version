@@ -10,7 +10,7 @@ from pathlib import Path
 import numpy as np
 
 from kimodo_vla.agent.commands import wrist_rotation
-from kimodo_vla.oracle.grasp_policy import waypoints
+from kimodo_vla.oracle.grasp_policy import face_yaw, waypoints
 
 HERE = Path(__file__).resolve().parent
 GRASP_CONFIG = HERE.parents[1]/'configs'/'grasp-loop.json'
@@ -199,7 +199,7 @@ class LowPickScript(EXP3.TaskScript):
 
     # defaults = step 1's starting point (README, step 1 result): pelvis 0.45, no lean command, box centre 0.30 m ahead
     def __init__(self, task, squat_height_m=.45, lean_deg=0., low_stance_m=.30, low_lift_m=.08, stand_height_m=.76,
-                 posture_order='squat_first', approach_tries=5, stance_tol_m=.04, **options):
+                 posture_order='squat_first', approach_tries=5, stance_tol_m=.04, face_box=False, **options):
         super().__init__(task, **options)
         if posture_order not in ('squat_first', 'lean_first'):
             raise ValueError(posture_order)
@@ -207,10 +207,35 @@ class LowPickScript(EXP3.TaskScript):
         self.low_stance_m, self.low_lift_m, self.stand_height_m = float(low_stance_m), float(low_lift_m), float(stand_height_m)
         self.posture_order, self.approach_tries = posture_order, int(approach_tries)
         self.stance_tol_m = float(stance_tol_m)   # walk_to tolerance at the low-pick stance (0.04 = before 12-11 13:20)
+        # face_box (12-11, step 3 d1): turn to the box face nearest +x and grasp square to it. Facing +x, a box turned
+        # ~45 deg is gripped on its two rear faces; on the 0.10 m column the closing fingers pushed it off (d1 90000).
+        self.face_box = bool(face_box)
+
+    def approach_yaw(self, box):
+        """Heading of the low-pick approach, radians: 0, or the yaw of the box face nearest +x (face_box)."""
+        return face_yaw(box['quat_wxyz']) if self.face_box else 0.
+
+    def stance_goal(self, box):
+        yaw = self.approach_yaw(box)
+        return [box['position'][0]-self.low_stance_m*np.cos(yaw), box['position'][1]-self.low_stance_m*np.sin(yaw)]
 
     def low_waypoints(self, observation):
         box = EXP3.obj(observation, 'box')
-        return waypoints(box['position'], box['quat_wxyz'], observation['robot']['pelvis'][:2], self.grasp)
+        yaw = self.approach_yaw(box)
+        if not yaw:
+            return waypoints(box['position'], box['quat_wxyz'], observation['robot']['pelvis'][:2], self.grasp)
+        # waypoints() assumes the robot faces +x: compute them in a frame turned by the approach yaw, then turn back
+        from scipy.spatial.transform import Rotation
+        turn = Rotation.from_euler('z', yaw)
+        q = box['quat_wxyz']
+        box_q = (turn.inv()*Rotation.from_quat([q[1], q[2], q[3], q[0]])).as_quat()
+        root = turn.inv().apply(list(observation['robot']['pelvis'][:2])+[0.])
+        w = waypoints(turn.inv().apply(box['position']), [box_q[3], *box_q[:3]], root[:2], self.grasp)
+        for key in ('via', 'pre', 'squeeze', 'lift'):
+            w[key] = turn.apply(np.asarray(w[key], float))
+        for key in ('rotation', 'via_rotation'):
+            w[key] = np.stack([turn.as_matrix()@r for r in w[key]])
+        return w
 
     def both(self, key, rotation_key='rotation'):
         def command(observation, duration):
@@ -245,8 +270,8 @@ class LowPickScript(EXP3.TaskScript):
         if self.stage in ('start', 'approach'):
             if self.stage == 'start':
                 self.stage, self.tries = 'approach', 0
-            goal = [box['position'][0]-self.low_stance_m, box['position'][1]]
-            step = self.face(observation, 0.) or self.walk_to(observation, goal, self.stance_tol_m)
+            goal = self.stance_goal(box)
+            step = self.face(observation, float(np.degrees(self.approach_yaw(box)))) or self.walk_to(observation, goal, self.stance_tol_m)
             if step and self.tries < self.approach_tries:
                 self.tries += 1
                 self.queue = [step]
@@ -290,8 +315,8 @@ class SquatAtStance(LowPickScript):
         box = EXP3.obj(observation, 'box')
         if self.stage == 'start':
             self.stage, self.tries = 'approach', 0
-        goal = [box['position'][0]-self.low_stance_m, box['position'][1]]
-        step = self.face(observation, 0.) or self.walk_to(observation, goal, self.stance_tol_m)
+        goal = self.stance_goal(box)
+        step = self.face(observation, float(np.degrees(self.approach_yaw(box)))) or self.walk_to(observation, goal, self.stance_tol_m)
         if step and self.tries < self.approach_tries:
             self.tries += 1
             self.queue = [step]
