@@ -167,6 +167,13 @@
 - 回合：Arena 评测配置的 60 个里，**按规则固定取 30 个：三组（组种子 0、1、2）各取重复 0–9**，在跑之前写在这里，不挑。清单由 `exp6_eval_episodes.py` 生成（Arena 自己的回合种子公式，和实验 3 一样的还原方法）。
 - 设置：参考代码定稿 82bd2c2（`c1` 之后不再改；正式回合跑在加了这一行的提交上，提交号以运行记录里的为准）；指令来源 `scripted_dd`（定稿那版），规划器 `hitch`，`--tracker heft`，`--after-success-steps 1500`，`--steps 7000`，`--gpu-min-free-mib 16384`，`KVLA_DDS_DOMAIN=86`，运行名前缀 `p3e6`。只测不调，基础设施故障（崩、卡被占）才原样重跑并写明。
 - 报：Arena 判定和“放下”判定的成功数、95% Wilson 区间；失败按上面的环节分类。
+- **实际值（2026-12-11 开跑前写定，总控给位 11:00 前后）**：
+  - 参考代码 82bd2c2 的 `scripted_dd`（不再改）；开发机上跑的是加了这几行的提交（检出后 `git log -1` 的提交号记进结果）。
+  - 回合清单 `_local/runs/p3e6-lists/formal30.json`，30 个（组 0、1、2 × 重复 0–9），sha256 `9a5e1185682305eac74db18c5bd22ff0ed25c8ae2089908e6e0c5b7c81226048`。
+  - 卡：T2M-PLUS 卡 0、卡 1，每张同时最多 2 个（`--gpus 0 0 1 1`），启动器的空闲显存检查 16384 MiB 不绕过；卡 2、卡 3 不用。
+  - 命令：`exp3_run.py --config agentic/pilot_experiments3/experiment6/exp6_harness.json --prefix p3e6 --task dd_basket --commander scripted_dd --steps 7000 --gpus 0 0 1 1 --tag f1 --episodes $R/p3e6-lists/formal30.json --formal -- --tracker heft --gpu-min-free-mib 16384 --start-timeout-s 420 --after-success-steps 1500`，`KVLA_DDS_DOMAIN=86`，不开抬脚开关（和开发回合 `d4`、`c1` 同样的设置）。运行名 `p3e6eval-dd_basket-scripted_dd-f1-g<组>r<重复>`。
+  - 只跑一次：起不来的（崩、卡住、没有执行记录）原样重来并逐个写明，跑了的不重来；30 个全跑完再一起判，中途不看单个成败。
+  - 判读（在开发机上用 `exp6_check.py` 算，不往 Mac 取文件）：Arena 判定和“放下”判定的成功数与 95% Wilson 区间；失败按环节分类；跨条倾角（不超过 20° 的个数）、碰条力、碰条个数、“跨条摔倒”个数；另给一行“去掉跨条摔倒的回合以后”的成功数（只描述，不作主读数）。
 - 模型回合在这之后跑，只跑下面写定的那一格。
 - 判完把原始文件（不含录像）打成文本包放 T2M-PLUS 的 `_local/bundles/`。
 
