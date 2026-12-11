@@ -60,7 +60,9 @@ def rot_y(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--data-dir', required=True, help='SIMPLE-eval/<task>/dr-level-N')
+    p.add_argument('--data-dir', help='SIMPLE-eval/<task>/dr-level-N (an official evaluation episode)')
+    p.add_argument('--demo-dir', help="instead: the official demos' dataset; --episode is then a demo's episode index "
+                                      '(440-538 for this task): its layout, for developing the script off the evaluation set')
     p.add_argument('--episode', type=int, default=0)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--params', choices=['simple', 'heft'], default='simple')
@@ -73,6 +75,8 @@ def main():
                         'thumb_2 against index_1 / middle_1 around the box right edge)')
     p.add_argument('--yaw-ref', choices=['heading', 'box'], default='heading',
                    help="the wrist's yaw: the robot's heading (the demo: wrist ~5 deg off the box, ~0 off the heading) or the box's")
+    p.add_argument('--yaw-offset-deg', type=float, default=0.,
+                   help="added to the wrist's yaw (with --yaw-ref box, 4.7 keeps demo 440's wrist-to-box angle)")
     p.add_argument('--slower-carry', action='store_true', help="HITCH's slower timing for the turn and walk")
     p.add_argument('--walk-pieces', type=int, default=2, help='the walk to table 2 in this many equal requests')
     p.add_argument('--lift-m', type=float, default=0.20)
@@ -91,7 +95,13 @@ def main():
     from simple.core.action import ActionCmd
 
     cfg = sh.sonic_config()
-    conf, fps = sh.load_episode(a.data_dir, a.episode)
+    if a.demo_dir:
+        from simple.cli.render_decoupled_wbc import _load_episode_configs
+        conf, fps = _load_episode_configs(a.demo_dir)[a.episode], 50
+        if 'PickBetweenTables' not in json.dumps(conf):
+            raise ValueError(f'demo {a.episode} is not a cross-table episode')
+    else:
+        conf, fps = sh.load_episode(a.data_dir, a.episode)
     env = gym.make(sh.ENV_ID, sim_mode='mujoco', render_hz=fps, headless=True, sonic_config=cfg)
     raw = env.unwrapped
     raw.reset(options={'state_dict': conf})
@@ -276,7 +286,8 @@ def main():
     record('stand')
     bp, bR = d.xpos[box_id].copy(), d.xmat[box_id].reshape(3, 3)
     yaw_box = np.arctan2(bR[1, 0], bR[0, 0])
-    Rw = rot_z(yaw_box if a.yaw_ref == 'box' else sh.heading(d.qpos[3:7])) @ rot_y(np.radians(a.pitch_deg))
+    Rw = rot_z((yaw_box if a.yaw_ref == 'box' else sh.heading(d.qpos[3:7]))+np.radians(a.yaw_offset_deg)) @ \
+        rot_y(np.radians(a.pitch_deg))
     box_frame = rot_z(yaw_box)
     ok = True
     for name, local, dur in (('pre_reach', a.pre, 1.5), ('reach', a.grasp, 1.0)):
@@ -326,7 +337,7 @@ def main():
     while not done():
         hold(0.5)
     record('end')
-    out = {'env_id': sh.ENV_ID, 'episode': a.episode, 'data_dir': a.data_dir, 'params': a.params, 'args': {
+    out = {'env_id': sh.ENV_ID, 'episode': a.episode, 'data_dir': a.data_dir, 'demo_dir': a.demo_dir, 'params': a.params, 'args': {
                k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items()},
            'right_hand_joints': rh_names, 'closed_grip': closed.tolist(), 'steps': state['steps'], 'sim_time_s': state['steps']/sh.RATE,
            'sim_clock_s': float(d.time-sim0), 'official_success': state['success_step'] is not None,
