@@ -39,9 +39,12 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import simple_heft as sh  # noqa: E402
 from kimodo_vla.controllers.heft import CHECKPOINT_ENV, HeftTracker, Reference, reorder  # noqa: E402
 
-# Right Dex3 closed grip (thumb 0-2, index 0-1, middle 0-1, SIMPLE's order): the largest angles the official demos
-# 440-442 reached while touching the box (measured, 2026-12-11), so the PD keeps squeezing at contact.
-CLOSED = np.array([-0.53, -0.07, -0.60, 0.47, 1.40, 0.40, 1.34])
+# Right Dex3 closed grip, by joint name: the official demos' commanded grip (the ``action`` column of demos 440-442,
+# the same in all three, 2026-12-11). The fingers stop on the box well short of it (index_1 ~1.17, middle_1 ~1.06 at
+# the lift), so the hand's PD keeps squeezing.
+CLOSED = {'right_hand_thumb_0_joint': -0.5, 'right_hand_thumb_1_joint': -0.7, 'right_hand_thumb_2_joint': -0.7,
+          'right_hand_index_0_joint': 1.5, 'right_hand_index_1_joint': 1.5,
+          'right_hand_middle_0_joint': 0.6, 'right_hand_middle_1_joint': 1.5}
 MAX_STEPS = 1200
 
 
@@ -76,6 +79,7 @@ def main():
     p.add_argument('--drop-m', type=float, default=0.05)
     p.add_argument('--settle-s', type=float, default=0.3, help='hold after each planned motion')
     p.add_argument('--grip-s', type=float, default=1.0)
+    p.add_argument('--lift-s', type=float, default=1.5)
     a = p.parse_args()
     if os.environ.get('OMNI_KIT_ACCEPT_EULA') or os.environ.get('ACCEPT_EULA'):
         raise SystemExit('refusing to run with an Isaac Sim EULA variable set (not accepted yet)')
@@ -110,11 +114,11 @@ def main():
     to_body = [list(heft_names).index(n) for n in body_names]
     to_hitch = [list(heft_names).index(n) for n in sh.HITCH_JOINTS]
     from_hitch = [list(sh.HITCH_JOINTS).index(n) for n in heft_names]
-    lo, hi = m.jnt_range[[m.joint(n).id for n in ('right_hand_thumb_0_joint', 'right_hand_thumb_1_joint',
-                                                   'right_hand_thumb_2_joint', 'right_hand_index_0_joint',
-                                                   'right_hand_index_1_joint', 'right_hand_middle_0_joint',
-                                                   'right_hand_middle_1_joint')]].T
-    closed = np.clip(CLOSED, lo, hi)
+    rh_names = [m.joint(int(i)).name for i in robot.right_hand_index]   # the order right_hand_q is applied in
+    if sorted(rh_names) != sorted(CLOSED):
+        raise ValueError(f'right hand joints differ: {rh_names}')
+    lo, hi = m.jnt_range[[m.joint(n).id for n in rh_names]].T
+    closed = np.clip([CLOSED[n] for n in rh_names], lo, hi)
     wrist_id, box_id, basket_id = m.body('right_wrist_yaw_link').id, m.body('cracker_box').id, m.body('brasket').id
     hand_bodies = {i for i in range(m.nbody) if 'hand' in m.body(i).name}
     mujoco.mj_forward(m, d)
@@ -286,7 +290,7 @@ def main():
         record('close')
         w, wR = wrist_world()
         goal = w+np.array([0, 0, a.lift_m])
-        ok = run_motion('lift', wrists=target(goal, wR, 1.5), goal=goal)
+        ok = run_motion('lift', wrists=target(goal, wR, a.lift_s), goal=goal)
     if ok and not done():
         ok = run_motion('turn', request={'walk': {'target': [0., 0.], 'turn_deg': 180}}, slower=a.slower_carry, settle=0.5)
     if ok and not done():
@@ -324,7 +328,7 @@ def main():
     record('end')
     out = {'env_id': sh.ENV_ID, 'episode': a.episode, 'data_dir': a.data_dir, 'params': a.params, 'args': {
                k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items()},
-           'closed_grip': closed.tolist(), 'steps': state['steps'], 'sim_time_s': state['steps']/sh.RATE,
+           'right_hand_joints': rh_names, 'closed_grip': closed.tolist(), 'steps': state['steps'], 'sim_time_s': state['steps']/sh.RATE,
            'sim_clock_s': float(d.time-sim0), 'official_success': state['success_step'] is not None,
            'success_step': state['success_step'], 'max_steps': MAX_STEPS, 'fell': state['min_z'] < 0.4,
            'min_pelvis_z_m': state['min_z'], 'wall_s_per_control_step': float(np.mean(timing)) if timing else None,
