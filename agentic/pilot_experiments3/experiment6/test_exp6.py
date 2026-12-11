@@ -8,7 +8,7 @@ import pytest
 from exp6_check import bar_readings, readings, summarize, wilson
 from exp6_eval_episodes import FORMAL_REPEATS, official_episodes
 from exp6_scripted import DeskScript, LookScript, facing_yaw, near_edge
-from kimodo_vla.agent.commander import ScriptedCommander, load_config
+from kimodo_vla.agent.commander import ScriptedCommander, load_config, load_prompt
 from kimodo_vla.agent.commands import validate
 
 HERE = Path(__file__).resolve().parent
@@ -82,6 +82,15 @@ def test_harness_extends_experiment_3_without_changing_it():
     assert bare(codex) == bare(exp5)
     assert (Path(codex['_dir'])/codex['page']).resolve() == (Path(exp5['_dir'])/exp5['page']).resolve()
     assert codex['close_amount'] == {'left': 0.6, 'right': 0.6}
+    # the second Codex cell: codex_dd item for item except the page, whose prompt differs from the frozen one in one sentence
+    p2 = config['commanders']['codex_dd_p2']
+    assert bare(p2) == bare(codex) and p2['close_amount'] == codex['close_amount']
+    frozen = load_prompt(Path(codex['_dir'])/codex['page'])
+    new = load_prompt(Path(p2['_dir'])/p2['page'])
+    old_line = 'To hold an object between two hands, put the palms against opposite faces of it and close both hands.'
+    new_line = 'An object can be held with one hand or with both hands, by closing the hand or hands on it.'
+    assert frozen.count(old_line) == 1 and old_line not in new
+    assert new == frozen.replace(old_line, new_line)
 
 
 def test_faces_the_hammer_table_then_walks_to_the_first_batch_stance():

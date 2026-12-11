@@ -59,6 +59,21 @@
    "max_tokens": 400,
    "api": {"model": "gpt-6.2-astra", "reasoning_effort": "medium", "timeout_s": 300},
    "_about": "Model in full command on DoubleDesk (coordinator 2026-12-11, for the user): experiment 5's codex_gpt unchanged (gpt-6.2-astra through the official Codex CLI on the user's ChatGPT subscription, reasoning medium, the frozen prompt page c7dfe88, same limits and planner), with the DoubleDesk task text and observation, and both hands closing to 0.6 of Arena's fist as the reference's right hand (a full fist throws the hammer out). Binary from $CODEX_BIN, sign-in from $CODEX_HOME (the experiment's own folder, never /root/.codex)."
+  },
+  "codex_dd_p2": {
+   "kind": "vlm",
+   "limits": {
+    "_about": "As codex_dd.",
+    "walk_max_m": 1.9,
+    "pelvis_height_m": [0.4, 0.79]
+   },
+   "planner": {"name": "hitch"},
+   "close_amount": {"left": 0.6, "right": 0.6},
+   "backend": "codex",
+   "page": "vlm-config-p2.md",
+   "max_tokens": 400,
+   "api": {"model": "gpt-6.2-astra", "reasoning_effort": "medium", "timeout_s": 300},
+   "_about": "Second Codex cell (coordinator 2026-12-11; the user agreed: '搬锤子那一格也加上'): codex_dd item for item except the prompt page, vlm-config-p2.md = the frozen c7dfe88 prompt block with the one sentence written for the box ('To hold an object between two hands, ...') replaced by a neutral one-or-two-hands sentence. Nothing else changed, no grip hints."
   }
  }
 }
