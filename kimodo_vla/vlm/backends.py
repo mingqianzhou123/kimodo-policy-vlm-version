@@ -13,6 +13,7 @@ import re
 import time
 import urllib.error
 import urllib.request
+from pathlib import Path
 
 
 def png_bytes(image):
@@ -137,6 +138,16 @@ class ApiBackend:
                   'model_version': None, 'request': self.config.get('request', {}),
                   'transport_retries': len(failures), 'transport_failures': failures,
                   'infra_failure': status in TRANSIENT}
+        if status in (400, 403) and 'location is not supported' in str((response or {}).get('error_body', '')).lower():
+            # The service refuses the region the request leaves from (Gemini: "User location is not supported for the
+            # API use."): the route, not the model's reply. Ends the episode as an infrastructure failure (experiment 5,
+            # 2026-12-08: the dev boxes' proxy left from Hong Kong).
+            record['infra_failure'] = record['region_refused'] = True
+        body_text = str((response or {}).get('error_body', '')).lower()
+        if status == 402 or (status in (400, 403, 429) and any(w in body_text for w in ('credits are depleted', 'prepayment', 'billing', 'insufficient_quota', 'no credits'))):
+            # The account cannot pay (Gemini 402 "Your prepayment credits are depleted", OpenAI "insufficient_quota"): the
+            # account, not the model's reply. Ends the episode as an infrastructure failure (experiment 5, 2026-12-09).
+            record['infra_failure'] = record['billing_refused'] = True
         if status != 200:
             record['error_summary'] = redacted((response or {}).get('error_body', ''), self.key)[:300]
             record['response'] = {k: redacted(v, self.key) for k, v in (response or {}).items()}
@@ -190,4 +201,121 @@ class LocalOpenAIBackend(OpenAIBackend):
                 {'model': self.config['model'], 'messages': [{'role': 'user', 'content': content}], **self.config.get('request', {})})
 
 
-API_BACKENDS = {'openai': OpenAIBackend, 'gemini': GeminiBackend, 'vllm': LocalOpenAIBackend}
+class CodexCliBackend:
+    """A model reached through the official Codex CLI (``codex exec``) signed in with the user's ChatGPT subscription,
+    not the paid API (experiment 5, 2026-12-09). One process per call:
+
+        codex exec --ephemeral --skip-git-repo-check -s read-only -C <empty dir> --json -o <reply file>
+                   -c model_reasoning_effort="<effort>" -m <model> -i <image> -- "<prompt>" < /dev/null
+
+    The prompt goes as an argument (with the image attached by ``-i``); stdin is closed, or the CLI waits on it. Codex
+    adds its own instructions (about 25k input tokens per call), so this is "<model> through Codex CLI", not the bare
+    model. The binary comes from ``$CODEX_BIN`` (default ``codex``) and the sign-in from ``$CODEX_HOME``; neither is
+    read or logged here. The record keeps usage, latency, the Codex version, the model, and any event item that is not
+    the assistant's message (the CLI running a command or reading a file). A call that does not end with an assistant
+    message (usage limit, rate limit, sign-in expired, no connection, timeout) is an infrastructure failure, not the
+    model's reply."""
+    name = 'codex'
+
+    def __init__(self, config, run=None):
+        import shutil
+        if not config.get('model'):
+            raise SystemExit('Set the model for the codex backend (field model)')
+        self.config = config
+        self.binary = os.environ.get('CODEX_BIN') or shutil.which('codex') or 'codex'
+        self.run = run or __import__('subprocess').run
+        self.version = None
+
+    @staticmethod
+    def environment():
+        """The CLI's environment: as the hosted APIs, the launcher's proxy for these calls (KVLA_API_*_PROXY, set by
+        run_oracle.py, which keeps the usual proxy variables off for local traffic) put back as the usual variables;
+        local addresses stay direct. Without them, the environment as it is."""
+        env = dict(os.environ)
+        for k in ('https', 'http'):
+            value = os.environ.get(f'KVLA_API_{k.upper()}_PROXY')
+            if value:
+                env[f'{k}_proxy'] = env[f'{k.upper()}_PROXY'] = value
+        if any(os.environ.get(f'KVLA_API_{k}_PROXY') for k in ('HTTPS', 'HTTP')):
+            env['NO_PROXY'] = env['no_proxy'] = '127.0.0.1,localhost,::1'
+            for k in ('ALL_PROXY', 'all_proxy'):
+                env.pop(k, None)
+        return env
+
+    def codex_version(self):
+        if self.version is None:
+            try:
+                out = self.run([self.binary, '--version'], capture_output=True, text=True, timeout=30,
+                               stdin=__import__('subprocess').DEVNULL, env=self.environment())
+                self.version = (out.stdout or '').strip().splitlines()[-1] if out.stdout else None
+            except Exception as exc:     # noqa: BLE001 - recorded, not fatal
+                self.version = f'unknown ({type(exc).__name__})'
+        return self.version
+
+    def generate(self, image, prompt, max_tokens):
+        import subprocess
+        import tempfile
+        data = png_bytes(image)
+        start = time.perf_counter()
+        with tempfile.TemporaryDirectory(prefix='kvla-codex-') as tmp:
+            tmp = Path(tmp)
+            work = tmp/'empty'
+            work.mkdir()
+            picture, reply = tmp/'image.png', tmp/'reply.txt'
+            picture.write_bytes(data)
+            effort = self.config.get('reasoning_effort', 'medium')
+            command = [self.binary, 'exec', '--ephemeral', '--skip-git-repo-check', '-s', 'read-only', '-C', str(work), '--json',
+                       '-o', str(reply), '-c', f'model_reasoning_effort="{effort}"', '-m', self.config['model'],
+                       '-i', str(picture), '--', prompt]
+            try:
+                done = self.run(command, capture_output=True, text=True, timeout=self.config.get('timeout_s', 300),
+                                stdin=subprocess.DEVNULL, env=self.environment())
+                stdout, stderr, code, timed_out = done.stdout or '', done.stderr or '', done.returncode, False
+            except subprocess.TimeoutExpired as exc:
+                stdout, stderr, code, timed_out = (exc.stdout or ''), (exc.stderr or ''), None, True
+                stdout = stdout.decode() if isinstance(stdout, bytes) else stdout
+                stderr = stderr.decode() if isinstance(stderr, bytes) else stderr
+            text = reply.read_text().strip() if reply.exists() else ''
+        latency = time.perf_counter()-start
+        usage, items, errors, message, reasoning, notices, turn = {}, [], [], None, 0, [], False
+        for line in stdout.splitlines():
+            try:
+                event = json.loads(line)
+            except ValueError:
+                continue
+            kind = event.get('type', '')
+            if kind == 'turn.started':
+                turn = True
+            if kind == 'turn.completed':
+                usage = event.get('usage') or {}
+            elif kind == 'item.completed':
+                item = event.get('item') or {}
+                kind_of = item.get('type') or item.get('item_type')
+                if kind_of == 'error' and not turn:
+                    # a notice of the CLI itself before the model's turn (e.g. the optional code-mode host is not
+                    # installed, so that feature stays off): recorded, not the model acting
+                    notices.append(str(item.get('message') or item.get('text') or '')[:200])
+                elif kind_of == 'agent_message':
+                    message = item.get('text', message)
+                elif kind_of == 'reasoning':
+                    reasoning += 1
+                else:
+                    items.append(kind_of)     # a command run, a file read, a web search...: flagged
+            elif kind in ('error', 'turn.failed'):
+                errors.append(str(event.get('message') or event.get('error') or event)[:300])
+        text = text or (message or '')
+        failed = timed_out or code not in (0, None) or bool(errors) or not text
+        record = {'text': text if not failed else '', 'latency_s': latency, 'prompt': prompt,
+                  'image_sha256': hashlib.sha256(data).hexdigest(), 'http_status': None, 'response': None,
+                  'input_tokens': usage.get('input_tokens'), 'output_tokens': usage.get('output_tokens'),
+                  'cached_input_tokens': usage.get('cached_input_tokens'), 'model_version': self.config['model'],
+                  'request': {'reasoning_effort': self.config.get('reasoning_effort', 'medium'), 'via': 'codex exec'},
+                  'codex_version': self.codex_version(), 'non_message_items': items, 'reasoning_items': reasoning, 'cli_notices': notices,
+                  'transport_retries': 0, 'transport_failures': [], 'infra_failure': failed, 'cost_usd': None}
+        if failed:
+            record['error_summary'] = ('timeout' if timed_out else f'exit {code}') + ': ' + ' | '.join(errors or [stderr.strip()[-300:]])
+            record['codex_failure'] = True
+        return record
+
+
+API_BACKENDS = {'openai': OpenAIBackend, 'gemini': GeminiBackend, 'vllm': LocalOpenAIBackend, 'codex': CodexCliBackend}

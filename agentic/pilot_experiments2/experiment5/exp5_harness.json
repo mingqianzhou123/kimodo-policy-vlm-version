@@ -1,0 +1,298 @@
+{
+ "_about": "Experiment 5 (second pilot batch): the tool arm and the reverse arm on P&PBox, HEFT + kinematic planner. Built on experiment 4's harness (extends), itself on experiment 3's: tasks, budgets, limits, planner and every commander of experiments 3 and 4 come from there unchanged; only the commanders below are added. Rules in experiment5/README.md.",
+ "extends": "../experiment4/exp4_harness.json",
+ "commanders": {
+  "tool_q27": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "tool",
+   "vlm": "qwen38_27b",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Tool arm: ladder step 1 (stance, carrying, stepping back from the reference; the model gives hand_pose, hand and done) plus the geometry tool's block in the observation and one paragraph after step 1's note (exp5_arms.ToolCommander, exp5_tool.py). Model: experiment 3's qwen38_27b."
+  },
+  "tool_gem": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "tool",
+   "vlm": "gemini",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Tool arm with experiment 3's gemini commander (gemini-4-argon). Paid: runs only after the user's explicit yes (experiment5/README.md)."
+  },
+  "reverse_q27": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "reverse",
+   "vlm": "qwen38_27b",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Reverse arm: the model gives walk, turn, pelvis_height, torso_pitch, hand and done; its hand_pose is a trigger, the reference's hand motions for the state at that moment run instead (exp5_arms.ReverseCommander). Model: qwen38_27b."
+  },
+  "reverse_gem": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "reverse",
+   "vlm": "gemini",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Reverse arm with experiment 3's gemini commander. Paid: runs only after the user's explicit yes."
+  },
+  "tool_check": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "tool",
+   "vlm": "tool_follower",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Development check only (no model): the tool arm with a script that reaches only to the tool's poses; every executed planner request is also planned by a helper that never saw a dry run (loop/dryrun-audit.jsonl).",
+   "audit_dry_runs": true
+  },
+  "reverse_check": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "reverse",
+   "vlm": "reference_as_model",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Development check only (no model): the reverse arm driven by the reference script as its model."
+  },
+  "tool_follower": {
+   "kind": "scripted",
+   "file": "exp5_arms.py",
+   "name": "ToolFollower",
+   "options": {},
+   "_about": "Stand-in model for tool_check: approach, contact, close, lift 0.15 m, the tool's place move, open, hands out."
+  },
+  "reference_as_model": {
+   "kind": "scripted",
+   "file": "exp5_arms.py",
+   "name": "ReferenceAsModel",
+   "options": {
+    "stance_closer_m": 0.08,
+    "min_clearance": true,
+    "place_by_walk": true,
+    "tuck_m": 0.1,
+    "place_depth_m": 0.35,
+    "place_clearance_m": 0.1,
+    "place_end_margin_m": 0.3,
+    "true_shelf": true,
+    "carry_turn_max_deg": 45,
+    "loosen_before_open_m": 0.06,
+    "loosen_clear_m": 0.06
+   },
+   "_about": "Stand-in model for reverse_check: scripted_hitch_main2 (same options), one hand_pose trigger per run of its hand_pose commands."
+  },
+  "reverse_check_table": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "reverse",
+   "vlm": "reference_as_model_table",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Development check only (no model): reverse_check with one extra trigger right after the lift, the box still over the table (does insert press it onto the table?)."
+  },
+  "reference_as_model_table": {
+   "kind": "scripted",
+   "file": "exp5_arms.py",
+   "name": "ReferenceAsModel",
+   "options": {
+    "stance_closer_m": 0.08,
+    "min_clearance": true,
+    "place_by_walk": true,
+    "tuck_m": 0.1,
+    "place_depth_m": 0.35,
+    "place_clearance_m": 0.1,
+    "place_end_margin_m": 0.3,
+    "true_shelf": true,
+    "carry_turn_max_deg": 45,
+    "loosen_before_open_m": 0.06,
+    "loosen_clear_m": 0.06,
+    "extra_trigger_after_lift": true
+   },
+   "_about": "Stand-in for reverse_check_table: reference_as_model plus one hand_pose trigger right after the lift."
+  },
+  "codex_gpt": {
+   "kind": "vlm",
+   "limits": {
+    "_about": "Narrower than the shared limits, to what the kinematic planner carries out (2026-11-28): HITCH refused a 2.0 m straight walk (its per-request walking range is 2.0 m of footstep path, wbc/skills/walking/trajectory.py MAX_PATH_M; v1heft, three layouts), so a walk stops at 1.9 m; HITCH's pelvis height goes up to 0.79 m. The scripted commanders keep the shared limits.",
+    "walk_max_m": 1.9,
+    "pelvis_height_m": [
+     0.4,
+     0.79
+    ]
+   },
+   "planner": {
+    "name": "hitch"
+   },
+   "backend": "codex",
+   "page": "../experiment3/vlm-config.md",
+   "max_tokens": 400,
+   "api": {
+    "model": "gpt-6.2-astra",
+    "reasoning_effort": "medium",
+    "timeout_s": 300
+   },
+   "_about": "gpt-6.2-astra through the official Codex CLI signed in with the user's ChatGPT subscription (not the paid API; user 2026-12-09). Same prompt page (frozen c7dfe88), limits and planner as experiment 3's gpt entry; Codex adds its own instructions (about 25k input tokens per call), so this is not the bare model. Reasoning effort fixed at medium. Binary from $CODEX_BIN, sign-in from $CODEX_HOME."
+  },
+  "tool_codex": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "tool",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Tool arm with gpt-6.2-astra through Codex CLI (codex_gpt)."
+  },
+  "ladder1_codex": {
+   "kind": "ladder",
+   "file": "../experiment4/exp4_ladder.py",
+   "step": 1,
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Experiment 4's ladder step 1, unchanged, with gpt-6.2-astra through Codex CLI (codex_gpt) as the model."
+  },
+  "ladder2_codex": {
+   "kind": "ladder",
+   "file": "../experiment4/exp4_ladder.py",
+   "step": 2,
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Experiment 4's ladder step 2, unchanged, with gpt-6.2-astra through Codex CLI (codex_gpt) as the model."
+  },
+  "reverse_codex": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "reverse",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Reverse arm with gpt-6.2-astra through Codex CLI (codex_gpt)."
+  },
+  "program_a": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "a",
+   "tool": false,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell A (no practice, no tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/a/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "program_b": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "b",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell B (no practice, tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/b/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "program_c": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "c",
+   "tool": false,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell C (8 practice episodes, no tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/c/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "program_d": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "d",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Write-a-program control, cell D (8 practice episodes, tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/d/program.py) gives every command, full control as at step 0; limits of the model's entry."
+  },
+  "program_d2": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "d2",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Cell D generated a second time (added after D's result; user 2026-12-11): same as program_d, only a fresh Codex session wrote and practised it (KVLA_EXP5_PROGRAMS/d2/program.py)."
+  },
+  "vision_codex": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "vision",
+   "vlm": "codex_gpt",
+   "vision": true,
+   "board_sentence": "The box goes on the shelf's second board from the floor (the board just above the lowest one).",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "The 'see the positions yourself' cell (README '加一组：自己看位置'): full control with gpt-6.2-astra through Codex CLI (codex_gpt's backend, limits and frozen prompt, changed only as exp5_vision.vision_template says); no object poses; head camera image, the camera's pose (from the robot's measured body pose) and intrinsics; depth through the model's measure requests (own budget). vision: the launcher sets COMMAND_VISION (depth and live camera pose in every capture). board_sentence: fixed on a development image before the formal run."
+  },
+  "vision_check": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "vision_check",
+   "vlm": "codex_gpt",
+   "reference": "scripted_hitch_main2",
+   "vision": true,
+   "board_sentence": "The box goes on the shelf's second board from the floor (the board just above the lowest one).",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Development check of the vision cell, no model: the reference drives; at every capture the box's and the target board's true centres are projected with the computed camera pose and measured there (truth only to check the conversion), and the prompt the model would get is scanned for object-truth numbers (loop/vision_check.jsonl)."
+  }
+ }
+}
