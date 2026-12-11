@@ -1,5 +1,5 @@
-"""Third pilot batch, experiment 9, offline: the press-depth wrapper around the scripted reference, in experiment 4's
-toy world (no simulator, no model), and the record-only per-body contact log."""
+"""Third pilot batch, experiment 9, offline: the squeeze / lift width wrapper around the scripted reference, in
+experiment 4's toy world (no simulator, no model), and the record-only per-body contact log."""
 import json
 from pathlib import Path
 import sys
@@ -17,7 +17,8 @@ from kimodo_vla.agent.commander import ScriptedCommander, load_config  # noqa: E
 import p3e9_press as press  # noqa: E402
 
 CONFIG = HERE/'p3e9_harness.json'
-NAMES = ('p3e9_orig', 'p3e9_surf', 'p3e9_half', 'p3e9_liftsurf', 'p3e9_deep')
+NAMES = ('p3e9_orig', 'p3e9_touch', 'p3e9_mid', 'p3e9_liftouch', 'p3e9_deep')
+SEED = 575085118
 
 
 def t4():
@@ -34,21 +35,25 @@ def make_like_serve_oracle(config):
     return make
 
 
-def build(name):
+def build(name, table=None, runs=None, monkeypatch=None):
     config = load_config(CONFIG)
-    return press.make_commander(config['commanders'][name], config, make_like_serve_oracle(config), 'pp_box')
+    if runs is not None:
+        monkeypatch.setenv('KVLA_AGENTIC_RUNS', str(runs))
+        (runs/'p3e9-touch-o1.json').write_text(json.dumps(table or {str(SEED): .17, '_about': 'test'}))
+    c = press.make_commander(config['commanders'][name], config, make_like_serve_oracle(config), 'pp_box')
+    c.set_episode(SEED)
+    return c
 
 
 def commands(records):
     return [r['command'] for r in records]
 
 
-def grasp_poses(records):
-    """The reference's squeeze, lift and tuck commands: the three hand_pose commands right after the first close."""
-    cmds = commands(records)
+def grasp_poses(cmds):
+    """The reference's squeeze, lift and tuck: the three hand_pose commands right after the first close."""
     i = next(i for i, c in enumerate(cmds) if c['type'] == 'hand' and c.get('left') == 'close' and c.get('right') == 'close'
              and any(d['type'] == 'hand_pose' and 'palm' in d['hands']['left'] for d in cmds[:i]))
-    poses = [c for c in cmds[i+1:i+4]]
+    poses = cmds[i+1:i+4]
     assert [c['type'] for c in poses] == ['hand_pose']*3
     return poses
 
@@ -66,80 +71,87 @@ def test_harness_reference_is_experiment3s_unchanged():
         assert spec['kind'] == 'ladder' and spec['reference'] == 'scripted_hitch_main2'
         assert spec['planner'] == base['commanders']['scripted_hitch_main2']['planner']
     assert config['planner'] == base['planner'] and config['limits'] == base['limits'] and config['budgets'] == base['budgets']
-    presses = {n: (config['commanders'][n]['press_m'], config['commanders'][n]['lift_press_m']) for n in NAMES}
-    assert presses == {'p3e9_orig': (.025, .025), 'p3e9_surf': (0., 0.), 'p3e9_half': (.0125, .0125),
-                       'p3e9_liftsurf': (.025, 0.), 'p3e9_deep': (.05, .05)}
+    widths = {n: (config['commanders'][n]['squeeze_hw'], config['commanders'][n]['lift_hw']) for n in NAMES}
+    assert widths == {'p3e9_orig': (.130, .130), 'p3e9_touch': ('touch', 'touch'), 'p3e9_mid': ('mid', 'mid'),
+                      'p3e9_liftouch': (.130, 'touch'), 'p3e9_deep': (.105, .105)}
 
 
-def test_original_press_is_the_reference_command_for_command():
-    """p3e9_orig gives the reference's commands exactly, through a whole episode."""
+def test_original_width_is_the_reference_command_for_command():
     T = t4()
     bare = T.run(T.reference(), T.World())
     wrapped = T.run(build('p3e9_orig'), T.World())
     assert commands(wrapped) == commands(bare)
     assert len(bare) > 15 and bare[-1]['command']['type'] == 'done'
-    assert all(r['p3e9'] == {'press_m': .025, 'lift_press_m': .025} for r in wrapped)
+    assert all(r['p3e9'] == {'squeeze_hw_m': .130, 'lift_hw_m': .130} for r in wrapped)
 
 
-def test_press_moves_only_squeeze_lift_and_tuck_sideways():
+def test_widths_move_only_squeeze_lift_and_tuck_sideways(tmp_path, monkeypatch):
     T = t4()
     bare = commands(T.run(T.reference(), T.World()))
-    squeeze0, lift0, tuck0 = grasp_poses([{'command': c} for c in bare])
+    squeeze0, lift0, tuck0 = grasp_poses(bare)
     assert half_width(squeeze0) == pytest.approx(.130, abs=1e-9)     # 0.105 + 0.05 - 0.025
     assert half_width(lift0) == pytest.approx(.130, abs=1e-9)
-    expect = {'p3e9_surf': (.155, .155), 'p3e9_half': (.1425, .1425), 'p3e9_liftsurf': (.130, .155), 'p3e9_deep': (.105, .105)}
+    expect = {'p3e9_touch': (.17, .17), 'p3e9_mid': (.15, .15), 'p3e9_liftouch': (.130, .17), 'p3e9_deep': (.105, .105)}
     for name, (squeeze_hw, lift_hw) in expect.items():
-        records = T.run(build(name), T.World())
-        cmds = commands(records)
-        squeeze, lift, tuck = grasp_poses(records)
-        assert half_width(squeeze) == pytest.approx(squeeze_hw, abs=1e-9), name
-        assert half_width(lift) == pytest.approx(lift_hw, abs=1e-9), name
-        assert half_width(tuck) == pytest.approx(lift_hw, abs=1e-9), name
+        cmds = commands(T.run(build(name, runs=tmp_path, monkeypatch=monkeypatch), T.World()))
+        squeeze, lift, tuck = grasp_poses(cmds)
         for a, b, hw in ((squeeze, squeeze0, squeeze_hw), (lift, lift0, lift_hw), (tuck, tuck0, lift_hw)):
+            assert half_width(a) == pytest.approx(hw, abs=1e-9), name
             for side, sign in (('left', 1.), ('right', -1.)):
                 d = np.subtract(a['hands'][side]['position'], b['hands'][side]['position'])
                 assert d[0] == pytest.approx(0., abs=1e-12) and d[2] == pytest.approx(0., abs=1e-12)
-                assert sign*d[1] == pytest.approx(hw-.130, abs=1e-9)   # only along y, out (in for deep) by the change
+                assert sign*d[1] == pytest.approx(hw-.130, abs=1e-9)   # only along y, symmetric
             assert a['hands']['left'].get('palm') == b['hands']['left'].get('palm')
-        # everything before the squeeze is the reference's own
         k = bare.index(squeeze0)
-        assert cmds[:k] == bare[:k], name
+        assert cmds[:k] == bare[:k], name                # everything before the squeeze is the reference's own
         assert len(cmds) > k+4
 
 
-def test_install_twice_does_not_stack():
-    c = build('p3e9_surf')
-    module = c.script.plan_box.__func__.__globals__
-    first = module['waypoints']
-    press.install(c.script, .0, .0)
-    assert module['waypoints'].p3e9_original is first.p3e9_original
+def test_touch_table_lookup_and_fallback(tmp_path, monkeypatch):
+    table = {str(SEED): .17, '1': .16, '2': .18, '_about': 'not a seed'}
+    c = build('p3e9_touch', table, tmp_path, monkeypatch)
+    assert c.widths() == (.17, .17) and not c.fallback
+    c.set_episode(99)                                   # no measurement on this layout: the table's median
+    assert c.widths() == (pytest.approx(.17), pytest.approx(.17)) and c.fallback
+    m = build('p3e9_mid', table, tmp_path, monkeypatch)
+    assert m.widths() == (pytest.approx(.15), pytest.approx(.15))
+
+
+def test_touch_needs_the_episode(tmp_path, monkeypatch):
+    config = load_config(CONFIG)
+    monkeypatch.setenv('KVLA_AGENTIC_RUNS', str(tmp_path))
+    (tmp_path/'p3e9-touch-o1.json').write_text(json.dumps({str(SEED): .17}))
+    c = press.make_commander(config['commanders']['p3e9_touch'], config, make_like_serve_oracle(config), 'pp_box')
+    with pytest.raises(RuntimeError):
+        c.widths()
+    run = tmp_path/'p3e9eval-pp_box-p3e9_touch-x-g0r00'
+    run.mkdir()
+    with pytest.raises(RuntimeError):
+        c.bind(type('Loop', (), {'run': run})())
+    (run/'episodes.json').write_text(json.dumps({'episodes': [{'seed': 0, 'episode_seed': SEED, 'repeat_idx': 0}]}))
+    c.bind(type('Loop', (), {'run': run})())
+    record = json.loads((run/'loop'/'p3e9_press.json').read_text())
+    assert record['touch_hw_m'] == .17 and record['squeeze_hw_m'] == .17 and record['lift_hw_m'] == .17
+    assert record['held_move_inward_m'] == pytest.approx(.035) and record['touch_fallback_median'] is False
 
 
 def test_each_commander_has_its_own_module():
-    """Two commanders in one process (tests) do not share the replaced function."""
-    a, b = build('p3e9_surf'), build('p3e9_orig')
-    ga, gb = (x.script.plan_box.__func__.__globals__ for x in (a, b))
-    assert ga is not gb
-
-
-def test_bind_records_the_press(tmp_path):
-    c = build('p3e9_liftsurf')
-    c.bind(type('Loop', (), {'run': tmp_path})())
-    record = json.loads((tmp_path/'loop'/'p3e9_press.json').read_text())
-    assert record['press_m'] == .025 and record['lift_press_m'] == 0.
-    assert record['squeeze_half_width_m'] == pytest.approx(.130) and record['lift_half_width_m'] == pytest.approx(.155)
-    assert record['held_move_inward_m'] == pytest.approx(.035)
+    a, b = build('p3e9_deep'), build('p3e9_orig')
+    assert a.script.plan_box.__func__.__globals__ is not b.script.plan_box.__func__.__globals__
 
 
 def test_out_of_range_refused():
     with pytest.raises(ValueError):
-        press.PressReference(t4().reference(), .2, .0)
+        press.PressReference(t4().reference(), .3, .13)
+    with pytest.raises(ValueError):
+        press.PressReference(t4().reference(), 'wide', .13)
+    with pytest.raises(ValueError):
+        press.PressReference(t4().reference(), 'touch', .13)    # no table
 
 
 def test_contact_bodies_record_is_per_body_and_not_summed():
     """read_contact_bodies keeps each body's force; read_contact's per-hand sum cancels opposite fingers."""
     import torch
-    sys.path.insert(0, str(HERE.parents[1]))
     from arena import grasp_scene
     names = ['left_hand_index_0_link', 'left_hand_thumb_1_link', 'left_hand_palm_link', 'torso_link']
     forces = torch.tensor([[[[0., 3., 0.], [0., -3., 0.], [0., .004, 0.], [0., 0., 0.]]]])

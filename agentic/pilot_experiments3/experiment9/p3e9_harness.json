@@ -1,21 +1,21 @@
 {
- "_about": "Third pilot batch, experiment 9: the scripted reference scripted_hitch_main2 (daad190, options unchanged, taken from experiment 3's harness at run time) with the press depth of its closed fists (squeeze) and of its lift changed. Press depth = how far inside the line where the fists would just touch the box faces each wrist is commanded (the reference: 0.025 m, wrists 0.130 m from the box centre). Built on experiment 3's harness (extends): tasks, budgets, limits, planner and every experiment-3 commander unchanged; only the commanders below are added. Kind 'ladder' is only the hook through which serve_oracle.py lets a module build its commander from another one; nothing of experiment 4's ladder is used. Rules in experiment9/README.md and p3e9_press.py.",
+ "_about": "Third pilot batch, experiment 9: the scripted reference scripted_hitch_main2 (daad190, options unchanged, taken from experiment 3's harness at run time) with the width its closed fists are commanded to when squeezing the box and while lifting it changed. Widths are each wrist's distance from the box's centre line along the jaws (world y): the reference commands 0.130 m; 'touch' = this layout's measured half-distance between the wrists at the end of the squeeze in p3e9_orig (where the box held them apart), from the touch table in the runs folder; 'mid' = halfway between 0.130 and 'touch'. Built on experiment 3's harness (extends): tasks, budgets, limits, planner and every experiment-3 commander unchanged; only the commanders below are added. Kind 'ladder' is only the hook through which serve_oracle.py lets a module build its commander from another one and hands it the loop; nothing of experiment 4's ladder is used. Rules in experiment9/README.md and p3e9_press.py.",
  "extends": "../../pilot_experiments2/experiment3/exp3_harness.json",
  "commanders": {
   "p3e9_orig": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
-                "press_m": 0.025, "lift_press_m": 0.025,
-                "_about": "Control: the reference's own press (2.5 cm), kept while lifting; every command as the reference's."},
-  "p3e9_surf": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
-                "press_m": 0.0, "lift_press_m": 0.0,
-                "_about": "Fists commanded onto the touching line (no press), kept while lifting."},
-  "p3e9_half": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
-                "press_m": 0.0125, "lift_press_m": 0.0125,
-                "_about": "Half the reference's press (1.25 cm), kept while lifting."},
-  "p3e9_liftsurf": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
-                    "press_m": 0.025, "lift_press_m": 0.0,
-                    "_about": "The reference's press (2.5 cm) when closing; the lift (and the tuck built from it) back on the touching line."},
+                "squeeze_hw": 0.130, "lift_hw": 0.130,
+                "_about": "Control: the reference's own widths; every command as the reference's. Its measured squeeze widths make the touch table."},
+  "p3e9_touch": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+                 "squeeze_hw": "touch", "lift_hw": "touch", "touch_table": "p3e9-touch-o1.json",
+                 "_about": "Fists commanded to where the box held the wrists in p3e9_orig on the same layout (no press beyond the touching line), kept while lifting."},
+  "p3e9_mid": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+               "squeeze_hw": "mid", "lift_hw": "mid", "touch_table": "p3e9-touch-o1.json",
+               "_about": "Half of the original's press beyond the touching line, kept while lifting."},
+  "p3e9_liftouch": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+                    "squeeze_hw": 0.130, "lift_hw": "touch", "touch_table": "p3e9-touch-o1.json",
+                    "_about": "The original's squeeze; the lift (and the tuck built from it) back on the touching line."},
   "p3e9_deep": {"kind": "ladder", "file": "p3e9_press.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
-                "press_m": 0.05, "lift_press_m": 0.05,
-                "_about": "Optional, run last: twice the reference's press (5 cm), kept while lifting."}
+                "squeeze_hw": 0.105, "lift_hw": 0.105,
+                "_about": "Optional, run last: 2.5 cm further in than the original (0.105 m), kept while lifting."}
  }
 }
