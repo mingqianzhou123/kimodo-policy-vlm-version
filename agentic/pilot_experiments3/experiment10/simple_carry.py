@@ -81,6 +81,10 @@ def main():
     p.add_argument('--yaw-offset-deg', type=float, default=0.,
                    help="added to the wrist's yaw (with --yaw-ref box, 4.7 keeps demo 440's wrist-to-box angle)")
     p.add_argument('--slower-carry', action='store_true', help="HITCH's slower timing for the turn and walk")
+    p.add_argument('--left-aside', type=float, nargs=3, default=[0.10, 0.30, 0.95],
+                   help="with the pre-reach, the open left palm to [forward, left, height] from the pelvis (KinematicPlanner's "
+                        "walk_palms; plan frame on the ground below the pelvis): left in front, it held up the released box (13 of 99 demo layouts)")
+    p.add_argument('--no-left-aside', action='store_true')
     p.add_argument('--walk-pieces', type=int, default=2, help='the walk to table 2 in this many equal requests')
     p.add_argument('--lift-m', type=float, default=0.20)
     p.add_argument('--drop-m', type=float, default=0.05)
@@ -298,7 +302,11 @@ def main():
     ok = True
     for name, local, dur in (('pre_reach', a.pre, 1.5), ('reach', a.grasp, 1.0)):
         goal = bp+box_frame @ np.array(local)
-        ok = run_motion(name, wrists=target(goal, Rw, dur), goal=goal)
+        request = {}
+        if name == 'pre_reach' and not a.no_left_aside:
+            request = {'hands': {'left': {'waypoints': [{'position': list(a.left_aside), 'duration_s': dur,
+                                                         'orientation': {'palm': 'inward'}}]}}}
+        ok = run_motion(name, request=request, wrists=target(goal, Rw, dur), goal=goal)
         if not ok or done():
             break
     if ok and not done():
