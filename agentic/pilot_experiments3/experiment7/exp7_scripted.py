@@ -199,7 +199,8 @@ class LowPickScript(EXP3.TaskScript):
 
     # defaults = step 1's starting point (README, step 1 result): pelvis 0.45, no lean command, box centre 0.30 m ahead
     def __init__(self, task, squat_height_m=.45, lean_deg=0., low_stance_m=.30, low_lift_m=.08, stand_height_m=.76,
-                 posture_order='squat_first', approach_tries=5, stance_tol_m=.04, face_box=False, **options):
+                 posture_order='squat_first', approach_tries=5, stance_tol_m=.04, face_box=False,
+                 stand_steps_m=None, **options):
         super().__init__(task, **options)
         if posture_order not in ('squat_first', 'lean_first'):
             raise ValueError(posture_order)
@@ -210,6 +211,9 @@ class LowPickScript(EXP3.TaskScript):
         # face_box (12-11, step 3 d1): turn to the box face nearest +x and grasp square to it. Facing +x, a box turned
         # ~45 deg is gripped on its two rear faces; on the 0.10 m column the closing fingers pushed it off (d1 90000).
         self.face_box = bool(face_box)
+        # stand_steps_m (12-11, step 3 d3): rise holding the box through these pelvis heights, the held hand targets
+        # re-set from the measured wrists after each; one rise 0.50 -> 0.76 was refused at body 0.61 (d2, d3 90000)
+        self.stand_steps_m = [float(h) for h in stand_steps_m] if stand_steps_m else None
 
     def approach_yaw(self, box):
         """Heading of the low-pick approach, radians: 0, or the yaw of the box face nearest +x (face_box)."""
@@ -246,6 +250,14 @@ class LowPickScript(EXP3.TaskScript):
             return {'type': 'hand_pose', 'duration_s': float(duration),
                     'hands': {s: EXP3.pose(s, points[i], w[rotation_key][i]) for i, s in enumerate(('left', 'right'))}}
         return command
+
+    def stand_up(self):
+        if not self.stand_steps_m:
+            return [{'type': 'pelvis_height', 'height_m': self.stand_height_m}]
+        out = []
+        for h in self.stand_steps_m:
+            out += [{'type': 'pelvis_height', 'height_m': h}, lambda o: self.held_move(o, 0., 0.8)]
+        return out[:-1]
 
     def tuck(self, observation):
         """The held box toward the body (``tuck_m``, never closer than 0.15 m ahead of the pelvis), as P&PBox's tuck."""
@@ -287,7 +299,7 @@ class LowPickScript(EXP3.TaskScript):
                 lambda o: self.both('squeeze')(o, self.grasp['squeeze_s']),
                 lambda o: self.held_move(o, self.low_lift_m, 1.2)]+(
                 [{'type': 'torso_pitch', 'pitch_deg': 0.}] if self.lean_deg > 0 else [])+[
-                {'type': 'pelvis_height', 'height_m': self.stand_height_m},
+                *self.stand_up(),
                 self.tuck,
                 {'type': 'walk', 'forward_m': -0.35, 'left_m': 0.0}]
             if self.stop_after == 'hold':

@@ -415,3 +415,14 @@ def test_face_box_turns_and_grasps_square_to_the_box():
     # the same box faced from +x (face_box off) is gripped on two rear faces instead
     plain = scripted.LowPickScript('pp_box', **main2_options(), squat_height_m=.5, low_stance_m=.4)
     assert plain.approach_yaw(obs([-1.6, -5.0], 0.)['objects'][0]) == 0.
+
+
+def test_stand_steps_rise_in_stages_regripping_between():
+    s = scripted.LowPickScript('pp_box', **main2_options(), stand_steps_m=[.58, .66, .76])
+    s.next(low_observation([-1.6, -5.0]))
+    at = low_observation([-1.25, -4.6])
+    kinds = [s.next(at) for _ in range(13)]
+    heights = [c['height_m'] for c in kinds if c['type'] == 'pelvis_height']
+    assert heights == [.45, .58, .66, .76]
+    i = [k for k, c in enumerate(kinds) if c['type'] == 'pelvis_height']
+    assert all(kinds[j+1]['type'] == 'hand_pose' and 'palm' not in kinds[j+1]['hands']['left'] for j in i[1:3])
