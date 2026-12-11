@@ -395,6 +395,7 @@ HITCH 规划器规定：骨盆高度一次变化超过 **10 cm**（`src/wbc/plan
   - 启动：`exp3_run.py --config agentic/pilot_experiments3/experiment7/exp7_harness.json --prefix p3e7 --task pp_box --commander scripted_lowpick --tag ref --gpus 0 --episodes <上面的清单> --formal --condition formal --steps 7000 -- --tracker heft --after-success-steps 1500 --log-feet --log-knees --low-box 0.45 0.45 --low-box-side 0.10 --gpu-min-free-mib 16384`。T2M-PLUS 卡 0，一次一个回合。运行文件夹 `p3e7eval-pp_box-scripted_lowpick-ref-g<组>r<重复>`。模拟器崩了、没拿到 Arena 结论的回合照 `exp3_run.py` 原样重跑，只算跑完的。
   - 只测不调：中途不改代码、不挑回合。冻结判定程序 `exp3_judge.py` 在开发机上判。报成功数和 95% Wilson 区间、失败落在哪一环（判定程序的 1–5 环，再按回合记录对到 走近 / 下蹲够箱 / 夹起 / 起身 / 搬运 / 放下松手）、有没有摔倒（骨盆 < 0.40 m）。
   - 箱子放低的方法照第 2 步（`--low-box 0.45 0.45 --low-box-side 0.10`：0.10 m 柱子、箱子中心 0.555）。官方回合里箱子离桌子、货架多远事先没看，贴得太近的回合照实算失败。
+- **正式回合中途核对（12-12 01:00，总控提醒）**：12-11 23:25–12-12 00:14 同一台机器上别的实验占满 CPU，g0r06、g0r07 两个回合墙上时间 19.6、24.8 分钟（其余 7.4–9.9 分钟）。在开发机上核对过，**没影响**：每一步模拟都是 0.020 s、一步没漏；每条指令结束和下一条开始在同一个模拟时刻（所有回合都是 0，说明模拟器等规划器算完才往下走，变慢只拉长墙上时间）；指令全部开始也全部结束，没有拒收；服务日志没有报错；模拟时长 83.9、71.2 s，在其他回合的 68.7–85.8 s 之内；没有回合进 `infra-failed`。启动器里唯一的墙上时钟超时是每次推理请求 660 s 和整个模拟 21000 s，都远没碰到。两个回合都判成功。按写好的规则算数，不重跑。
 - **止损**：到 12-12（周六）晚上参考还没有一次完整做成，就停下来报告现状。
 
 ## 第 4 步：Codex（参考过了以后，先告诉总控）
