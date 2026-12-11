@@ -226,7 +226,7 @@ def main():
 
     rows = []
 
-    def record(name, world=None, tries=None, goal=None, extra=None):
+    def record(name, world=None, tries=None, goal=None, extra=None, goal_rot=None):
         w, _ = wrist_world()
         row = {'command': name, 'step': state['steps'], 'sim_s': state['steps']/sh.RATE,
                'planned': None if tries is None else world is not None, 'planner_tries': tries,
@@ -236,10 +236,15 @@ def main():
                'hand_box_contacts': contacts(), 'contact_bodies': sorted(set(contact_bodies())),
                'right_hand_q': d.qpos[rh_adr].round(3).tolist(),
                'box_in_wrist': (d.xmat[wrist_id].reshape(3, 3).T @ (d.xpos[box_id]-w)).round(3).tolist(),
-               'box_yaw_deg': float(np.degrees(np.arctan2(d.xmat[box_id][3], d.xmat[box_id][0]))), 'reward': state['reward'], 'success_step': state['success_step'],
+               'box_yaw_deg': float(np.degrees(np.arctan2(d.xmat[box_id][3], d.xmat[box_id][0]))),
+               'wrist_axes_in_box': (d.xmat[box_id].reshape(3, 3).T @ d.xmat[wrist_id].reshape(3, 3)).round(3).T.tolist(),
+               'reward': state['reward'], 'success_step': state['success_step'],
                'fell': state['min_z'] < 0.4}
         if goal is not None:
             row['wrist_error_m'] = float(np.linalg.norm(w-np.asarray(goal)))
+        if goal_rot is not None:
+            wr = d.xmat[wrist_id].reshape(3, 3)
+            row['wrist_angle_error_deg'] = float(np.degrees(np.arccos(np.clip((np.trace(np.asarray(goal_rot).T @ wr)-1)/2, -1, 1))))
         row.update(extra or {})
         rows.append(row)
         print(json.dumps(row), flush=True)
@@ -250,12 +255,13 @@ def main():
 
     def run_motion(name, request=None, wrists=None, slower=False, goal=None, settle=None):
         world, tries = plan(request or {}, wrists, slower)
+        goal_rot = wrists['right']['rotation'] if wrists else None
         if world is None:
-            record(name, None, tries, goal)
+            record(name, None, tries, goal, goal_rot=goal_rot)
             return False
         control(len(world)-1)
         control(int(round((a.settle_s if settle is None else settle)*sh.RATE)))
-        record(name, world, tries, goal)
+        record(name, world, tries, goal, goal_rot=goal_rot)
         return True
 
     sim0 = d.time
