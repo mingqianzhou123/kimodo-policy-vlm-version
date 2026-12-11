@@ -200,7 +200,7 @@ class LowPickScript(EXP3.TaskScript):
     # defaults = step 1's starting point (README, step 1 result): pelvis 0.45, no lean command, box centre 0.30 m ahead
     def __init__(self, task, squat_height_m=.45, lean_deg=0., low_stance_m=.30, low_lift_m=.08, stand_height_m=.76,
                  posture_order='squat_first', approach_tries=5, stance_tol_m=.04, face_box=False,
-                 stand_steps_m=None, approach_back_m=0., open_extra_m=0., **options):
+                 stand_steps_m=None, approach_back_m=0., open_extra_m=0., clear_m=None, **options):
         super().__init__(task, **options)
         if posture_order not in ('squat_first', 'lean_first'):
             raise ValueError(posture_order)
@@ -220,10 +220,41 @@ class LowPickScript(EXP3.TaskScript):
         # open_extra_m (12-11, step 3 d5 90003 / 90006): the open hands this much wider each side above and beside the
         # box; the open left thumb tip pressed the box 12-29 N there and the closing hand flung it off the column
         self.open_extra_m = float(open_extra_m)
+        # clear_m (12-11, step 3 d6 90005): approach the box face nearest +x unless its stance or line-up point is
+        # closer than this to the table or the shelf (axis-aligned regions); then the next face by the smallest turn.
+        # On 90005 the stance in front of the +x face stood 0.12 m from the shelf and the hands and a knee hit it.
+        self.clear_m = None if clear_m is None else float(clear_m)
+        self.face_turn = None   # chosen face: quarter turns from the face nearest +x, fixed at the first approach
 
-    def approach_yaw(self, box):
-        """Heading of the low-pick approach, radians: 0, or the yaw of the box face nearest +x (face_box)."""
-        return face_yaw(box['quat_wxyz']) if self.face_box else 0.
+    def approach_yaw(self, box, observation=None):
+        """Heading of the low-pick approach, radians: 0, or the yaw of a box face (face_box): the face nearest +x,
+        or with ``clear_m`` the first face, by the smallest turn, whose stance and line-up point clear the table and
+        the shelf. The face is chosen once; the yaw then follows the box as it turns."""
+        if not self.face_box:
+            return 0.
+        base = face_yaw(box['quat_wxyz'])
+        if self.face_turn is None:
+            self.face_turn = 0
+            if self.clear_m is not None and observation is not None:
+                for k in (0, 1, -1, 2):
+                    if self.face_clear(base+k*np.pi/2, box, observation):
+                        self.face_turn = k
+                        break
+        return float((base+self.face_turn*np.pi/2+np.pi) % (2*np.pi)-np.pi)
+
+    def face_clear(self, yaw, box, observation):
+        u = np.array([np.cos(yaw), np.sin(yaw)])
+        b = np.asarray(box['position'][:2], float)
+        points = [b-self.low_stance_m*u, b-(self.low_stance_m+self.approach_back_m)*u]
+        for name in ('table', 'shelf'):
+            region = EXP3.obj(observation, name)
+            if not region or 'min' not in region:
+                continue
+            lo, hi = np.asarray(region['min'][:2], float), np.asarray(region['max'][:2], float)
+            for p in points:
+                if np.linalg.norm(np.maximum(np.maximum(lo-p, 0.), p-hi)) < self.clear_m:
+                    return False
+        return True
 
     def stance_goal(self, box):
         yaw = self.approach_yaw(box)
@@ -293,6 +324,7 @@ class LowPickScript(EXP3.TaskScript):
         if self.stage in ('start', 'approach'):
             if self.stage == 'start':
                 self.stage, self.tries = 'approach', 0
+            self.approach_yaw(box, observation)   # chooses the face at the first approach
             goal = self.stance_goal(box)
             if self.approach_back_m and not self.lined_up:
                 yaw = self.approach_yaw(box)

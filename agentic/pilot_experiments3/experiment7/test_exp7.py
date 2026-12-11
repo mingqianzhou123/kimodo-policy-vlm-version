@@ -445,3 +445,21 @@ def test_open_extra_widens_only_the_open_hands():
         a, b = (s.both(key)(o, 1.)['hands'] for s in (base, wide))
         gap = lambda h: h['left']['position'][1]-h['right']['position'][1]
         assert gap(b)-gap(a) == pytest.approx(extra)
+
+
+def test_clear_m_picks_the_next_face_when_the_shelf_is_in_the_way():
+    def obs(shelf_min_y):
+        o = low_observation([-1.6, -5.0])
+        o['objects'] += [{'name': 'table', 'kind': 'region', 'min': [-.3, -6.2, 0.], 'max': [.4, -3.8, .75]},
+                         {'name': 'shelf', 'kind': 'region', 'min': [-2.6, shelf_min_y, 0.], 'max': [-1.1, shelf_min_y+.9, 2.]}]
+        return o
+    opts = dict(**main2_options(), low_stance_m=.4, approach_back_m=.35, face_box=True, clear_m=.4)
+    far = scripted.LowPickScript('pp_box', **opts)
+    far.next(obs(-3.5))   # box at (-0.95, -4.6): shelf 1.1 m away
+    assert far.face_turn == 0
+    near = scripted.LowPickScript('pp_box', **opts)
+    first = near.next(obs(-4.45))   # shelf beside the +x stance (0.15 m off it); the +90 deg face is clear
+    assert near.face_turn == 1 and first['type'] == 'turn' and first['left_deg'] == pytest.approx(90.)
+    off = scripted.LowPickScript('pp_box', **{**opts, 'clear_m': None})
+    off.next(obs(-4.45))
+    assert off.face_turn == 0
