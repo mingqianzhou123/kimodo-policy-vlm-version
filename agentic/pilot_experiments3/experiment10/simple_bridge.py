@@ -114,11 +114,14 @@ class Decoder:
         return np.r_[self.xy, z], matrix_to_quat(rotation), row[9:38].copy(), row[38:40].copy()
 
 
+NO_PROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def post(port, path, payload, timeout=900):
     data = json.dumps(payload).encode()
     request = urllib.request.Request(f'http://127.0.0.1:{port}{path}', data=data,
                                      headers={'Content-Type': 'application/json'})
-    with urllib.request.urlopen(request, timeout=timeout) as reply:
+    with NO_PROXY.open(request, timeout=timeout) as reply:   # the server is local: never through the box's proxy
         return json.loads(reply.read())
 
 
