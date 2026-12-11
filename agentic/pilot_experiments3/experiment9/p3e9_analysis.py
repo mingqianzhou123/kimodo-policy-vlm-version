@@ -165,7 +165,7 @@ def episode_row(run, tools):
     t_done = done_time(run, episode)
     cut = cut_at(episode, t_done) if t_done is not None else episode
     verdict = judge(cut, tools['thresholds'], fk=tools['fk'], grasp_config=tools['grasp'])
-    row['failed_check'] = None if verdict['success'] else (verdict.get('failed_check') or {}).get('name')
+    row['failed_check'] = None if verdict['success'] else (verdict.get('failed_check') or {}).get('check')
     commands = lines(run/'loop'/'commands.jsonl')
     row['refused'] = [{'index': c['index'], 'type': c['type'], 'time': c['time'], 'error': str(c.get('error', ''))[:160]}
                       for c in commands if c['kind'] == 'end' and c.get('status') == 'planner_refused']
@@ -267,7 +267,7 @@ def force_table(cells, keys):
     episodes in which it touched (median at least TOUCH_N)."""
     out = []
     for name, v in cells.items():
-        out += [f'**{name}**（{len(keys)} 个回合；每格：各回合中位数的中位数 N / 碰到的回合数）', '',
+        out += [f'**{name}**（{len(keys)} 个回合；部件每格：碰到的回合数（这些回合的中位数 N），碰到 = 窗口内力的中位数 ≥ {TOUCH_N} N）', '',
                 '| 部件 | 合手后 | 抬起过程中 | 抬起后 1 s |', '|---|---|---|---|']
         bodies = sorted({b for k in keys for m in MOMENTS if v[k]['moments'].get(m) for b in v[k]['moments'][m]['bodies']},
                         key=lambda b: (side_of(b), b))
@@ -275,7 +275,8 @@ def force_table(cells, keys):
             cells_ = []
             for m in MOMENTS:
                 vals = [(v[k]['moments'][m] or {}).get('bodies', {}).get(b, 0.) for k in keys if v[k]['moments'].get(m)]
-                cells_.append(f'{np.median(vals):.1f} / {sum(x >= TOUCH_N for x in vals)}' if vals else '—')
+                hit = [x for x in vals if x >= TOUCH_N]
+                cells_.append(f'{len(hit)}（{np.median(hit):.1f}）' if hit else (f'0' if vals else '—'))
             out.append(f'| {part(b)} | ' + ' | '.join(cells_)+' |')
         for side in ('left', 'right'):
             cells_ = []
