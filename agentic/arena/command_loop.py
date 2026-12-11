@@ -73,6 +73,8 @@ class Hooks:
         self.env, self.provider, self.run, self.task = env, provider, Path(run), task
         (self.run/'loop').mkdir(parents=True, exist_ok=True)
         self.steps = (self.run/'loop'/'steps.jsonl').open('a', buffering=1)
+        # KVLA_BOX_CONTACT_BODIES=1: steps.jsonl rows also carry the box's contact force from each robot body
+        self.contact_bodies = os.environ.get('KVLA_BOX_CONTACT_BODIES') == '1'
         self.capture_next, self.captures, self.static, self.count = False, 0, None, 0
         self.rewards = importlib.import_module(TASK_MODULES[task])
         robot = env.scene['robot']
@@ -463,6 +465,9 @@ class Hooks:
             from arena.grasp_scene import read_contact
             box = read_contact(env)
             row['box_contact'] = {k: box[k] for k in ('left_n', 'right_n', 'robot_other_n', 'external_n')}
+            if self.contact_bodies:   # record only, off by default (pilot batch 3, experiment 9)
+                from arena.grasp_scene import read_contact_bodies
+                row['box_contact_bodies'] = read_contact_bodies(env)
             if self.attach_rule is not None:
                 row['attached'] = self.attached is not None
         if self.count % SUCCESS_EVERY == 0:
