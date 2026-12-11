@@ -13,6 +13,11 @@ hands become closed with both measured wrists inside the box's graspable region 
 position ranges, in the robot-aligned box frame), the box is fixed to the hands: before every control step its pose
 is written as it was relative to the wrists' midpoint in the body's heading frame, with zero velocity, until either
 hand opens. Each attach and release goes to ``loop/attach.jsonl``; ``steps.jsonl`` rows carry ``attached``.
+
+OpenDoor (``open_door``, third pilot batch, experiment 8): the door through ``arena/door_state.py`` (read-only): the
+doorway line, the leaf / handle / frame boxes and the door's joints at the start; every request and step the leaf and
+handle angles, the latch, the leaf's and handle's boxes as they are now, each part of Arena's two success rules, and
+the net contact force on each hand. Arena's own success is its ``compute_success_mask`` as for the other tasks.
 """
 import importlib
 import json
@@ -25,7 +30,9 @@ from kimodo_vla.oracle.geometry import rotation_wxyz
 
 TASK_MODULES = {'pp_box': 'tasks.g1_tasks.move_pickplace_box_g1_29dof_dex3_wholebody.mdp.rewards',
                 'sit_sofa': 'tasks.g1_tasks.move_sit_sofa_g1_29dof_dex3_wholebody.mdp.rewards',
-                'vision_navi': 'tasks.g1_tasks.move_small_warehouse_vision_navigation_g1_29dof_dex3_wholebody.mdp.rewards'}
+                'vision_navi': 'tasks.g1_tasks.move_small_warehouse_vision_navigation_g1_29dof_dex3_wholebody.mdp.rewards',
+                # third pilot batch, experiment 8: OpenDoor
+                'open_door': 'tasks.g1_tasks.move_open_door_g1_29dof_dex3_wholebody.mdp.rewards'}
 NAVI_OBSTACLES = ('Obstacle01_A', 'Obstacle01_B', 'Obstacle01_C', 'Obstacle02_A', 'Obstacle02_B', 'Obstacle02_C')
 # Arena's own list of bodies that count as sitting (move_sit_sofa .../mdp/rewards.py), read here as the hip contact.
 HIP_BODIES = ('pelvis', 'pelvis_contour_link', 'imu_in_pelvis', 'waist_yaw_link', 'waist_roll_link', 'waist_pitch_link',
@@ -83,6 +90,12 @@ class Hooks:
         self.last_success = None
         self.attach_rule = json.loads(os.environ.get('COMMAND_ATTACH') or 'null')
         self.attached, self.were_closed = None, False
+        self.door = None
+        if task == 'open_door':
+            from arena.door_state import DoorReader
+            self.door = DoorReader(env, self.rewards)
+            self.hand_ids = {s: [i for i, n in enumerate(self.sensor_names) if n.startswith(f'{s}_hand') or n == f'{s}_wrist_yaw_link']
+                             for s in ('left', 'right')}
 
     # ---- objects --------------------------------------------------------------------------
     def stage_bounds(self, path):
@@ -240,6 +253,10 @@ class Hooks:
                           'shelf_board_levels': self.board_levels(boards) if boards else [],
                      'shelf_support_surfaces': [list(s) for s in surfaces], 'shelf_base_top_z': base,
                      'shelf_target_top_z': target_top, 'box_size_m': list(self.rewards._BOX_SIZE_M)})
+        elif self.task == 'open_door':
+            door_objects, door_extra = self.door.static(self.stage_bounds, self.parts)
+            objects.extend(door_objects)
+            extra.update(door_extra)
         elif self.task == 'vision_navi':
             # Arena's own target region (the yellow box, else the target sign's ring) and the six laid-out obstacles.
             region_kind, values = self.rewards._get_stage_target_regions_world(
@@ -290,7 +307,25 @@ class Hooks:
         self.static = (objects, extra)
         return self.static
 
+    def door_now(self):
+        """OpenDoor: the door as it is now, and each part of Arena's success rules for the robot as it is now."""
+        state = self.door.state()
+        root = self.env.scene['robot'].data.root_state_w[0].detach().cpu().numpy().astype(float)
+        pose = self.static_objects()[1]['door_pose']
+        from arena.door_state import success_parts
+        import math
+        state['success_parts'] = success_parts(root[:3], root[3:7], pose['position'][:2], math.radians(pose['yaw_deg']),
+                                               state['latch_unlocked'], state['leaf_deg'])
+        return state
+
     def movable(self):
+        if self.task == 'open_door':
+            state = self.door_now()
+            out = [{'name': 'door_state', 'kind': 'door', **{k: v for k, v in state.items() if k != 'success_parts'},
+                    'note': 'leaf_deg / handle_deg: turned from where they started (Arena\'s own reading); the door '
+                            'opens once handle_deg reaches the unlock angle; *_box_*: the piece\'s start box carried '
+                            'with it'}]
+            return out
         out = []
         keys = {'pp_box': ['box'], 'sit_sofa': ['carton_obstacle_01', 'carton_obstacle_02'],
                 'vision_navi': [f'obstacle_0{i}_{c}' for i in (1, 2) for c in 'abc']}.get(self.task, [])
@@ -336,11 +371,49 @@ class Hooks:
         cpu = lambda x: x[0].detach().cpu().numpy().copy()
         path = self.run/'loop'/f'capture-{self.captures:03d}.npz'
         now = float(self.env.sim.current_time)
+        extra = self.vision_extras(camera, data, cpu) if os.environ.get('COMMAND_VISION') == '1' else {}
         np.savez_compressed(path, rgb=cpu(data.output['rgb'])[..., :3], K=cpu(data.intrinsic_matrices),
                             camera_position=cpu(data.pos_w), camera_rotation=rotation_wxyz(cpu(data.quat_w_ros)),
-                            time=now, camera_name=name, camera_convention='ros_optical')
+                            time=now, camera_name=name, camera_convention='ros_optical', **extra)
         self.captures += 1
         return {'capture_path': str(path), 'time': now, 'camera_name': name}
+
+    def vision_extras(self, camera, data, cpu):
+        """Experiment 5's "see the positions yourself" cell (``COMMAND_VISION=1``, set by the launcher only for a
+        commander with ``vision``): the depth image and the camera's pose at this instant. The pose the camera itself
+        reports (``pos_w`` / ``quat_w_ros``) stays at the spawn pose while the robot moves (seen in the logs; see also
+        ``pointing_capture.camera_mount``), so the pose here is the measured pose of the body the camera hangs on
+        (``d435_link``, else ``torso_link``) times the camera's fixed offset from that body, read once from the scene
+        description (both prims at the same instant, so the ratio is the mount). Only the robot's own state is used."""
+        robot = self.env.scene['robot']
+        if getattr(self, 'camera_mount', None) is None:
+            import omni.usd
+            from pxr import Usd, UsdGeom
+            stage = omni.usd.get_context().get_stage()
+            body = 'd435_link' if 'd435_link' in self.body_names else 'torso_link'
+            cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+            world = lambda p: np.array(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(p)), dtype=float).T
+            T_body = world(f'/World/envs/env_0/Robot/{body}')
+            T_cam = world(camera.cfg.prim_path.replace('env_.*', 'env_0'))
+            for T in (T_body, T_cam):          # drop any scale
+                T[:3, :3] /= np.linalg.norm(T[:3, :3], axis=0, keepdims=True)
+            rel = np.linalg.inv(T_body) @ T_cam
+            # USD cameras look along -z with +y up; ROS optical: +z forward, +y down, +x right.
+            rel[:3, :3] = rel[:3, :3] @ np.diag([1., -1., -1.])
+            self.camera_mount = {'body': body, 'index': self.body_names.index(body), 'relative': rel}
+            (self.run/'loop'/'camera_mount.json').write_text(json.dumps(
+                {'body': body, 'relative': rel.tolist(), 'camera_prim': camera.cfg.prim_path}, indent=1))
+        m = self.camera_mount
+        state = robot.data.body_state_w[0, m['index'], :7].detach().cpu().numpy().astype(float)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = rotation_wxyz(state[3:7]), state[:3]
+        live = T @ m['relative']
+        out = {'camera_position_live': live[:3, 3], 'camera_rotation_live': live[:3, :3],
+               'camera_pose_body': m['body']}
+        if 'distance_to_image_plane' in data.output:
+            out.update(depth=cpu(data.output['distance_to_image_plane']).squeeze(-1).astype(np.float32),
+                       depth_kind='distance_to_image_plane')
+        return out
 
     # ---- step 4: the box fixed to the hands --------------------------------------------------
     def attach_state(self):
@@ -420,7 +493,12 @@ class Hooks:
                'wrist_quat': data.body_quat_w[0, self.wrist_ids].detach().cpu().numpy().tolist(),
                'hands_closed': [bool(self.provider._left_hand_binary_state), bool(self.provider._right_hand_binary_state)],
                'hip_contact_n': hip, 'other_contacts_n': other,
-               'objects': [{k: o[k] for k in ('name', 'position', 'yaw_deg', 'quat_wxyz')} for o in self.movable()]}
+               'objects': ([] if self.task == 'open_door' else
+                           [{k: o[k] for k in ('name', 'position', 'yaw_deg', 'quat_wxyz')} for o in self.movable()])}
+        if self.task == 'open_door':
+            row['door'] = self.door_now()
+            forces = np.linalg.norm(sensor.data.net_forces_w[0].detach().cpu().numpy(), axis=-1)
+            row['hand_contact_n'] = {s: float(sum(forces[i] for i in ids)) for s, ids in self.hand_ids.items()}
         if self.task == 'pp_box':
             from arena.grasp_scene import read_contact
             box = read_contact(env)

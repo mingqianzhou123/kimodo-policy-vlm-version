@@ -1,0 +1,60 @@
+{
+ "_about": "Experiment 8 (OpenDoor) readings and thresholds, a new entry beside experiment 3's (exp3_thresholds.json and the frozen judges are not changed). Written before any formal episode; the reference is tuned on dev_seeds only. Read by exp8_judge.py from each run's episode.json and loop/steps.jsonl. Distances in metres, angles in degrees.",
+ "_status": "draft 2026-12-11, written before the formal run",
+ "main": {
+  "name": "arena_strict",
+  "meaning": "Arena's own verdict (episode.json success): compute_success_mask with the default strict rule = standing (root z >= 0.45, up-axis z >= 0.60) + latch unlocked + |leaf angle| >= 60 deg at one control step. No walking through required. The episode ends at the first such step (sim_eval_vla.py)."
+ },
+ "side": {
+  "legacy": "Arena's old rule, as the paper describes it: at some recorded step standing + |x_local| <= half_width_m + y_local > legacy_clearance_m (root past the doorway plane), from success_parts.legacy in loop/steps.jsonl (recorded every control step).",
+  "through": "Strict success and the root inside the doorway and past it by strict_clearance_m (|x_local| <= half_width_m and y_local > strict_clearance_m) at the same or any earlier recorded step. Because Arena ends the episode at the first strict success, a robot that opens the door before walking through cannot show this; it is listed, not the main reading.",
+  "fell": "The robot not standing (root z < 0.45 or up-axis z < 0.60) at any recorded step, or the loop's fallen flag.",
+  "unlocked": "The latch read unlocked at any recorded step (where the failures fall: not unlocked / unlocked but leaf below 60 deg / fell).",
+  "unlock_during": "Added 2026-12-11 at the coordinator's request, before any formal episode was judged (a description, no threshold): the command running when the latch first read unlocked - placing (hand_pose, every wrist target above the lever's top at the start), pressing (a wrist target at or below it), walking, another command type, between commands, never. Whether the task tests pressing at all."
+ },
+ "half_width_m": {
+  "value": 0.55,
+  "status": "fact",
+  "meaning": "Arena OPEN_DOOR_SUCCESS_HALF_WIDTH default."
+ },
+ "legacy_clearance_m": {
+  "value": 0.02,
+  "status": "fact",
+  "meaning": "Arena legacy rule."
+ },
+ "strict_clearance_m": {
+  "value": 0.55,
+  "status": "fact",
+  "meaning": "Arena strict geometry (off by default in Arena)."
+ },
+ "leaf_open_deg": {
+  "value": 60.0,
+  "status": "fact",
+  "meaning": "Arena OPEN_DOOR_SUCCESS_LEAF_ANGLE_DEG default."
+ },
+ "dev_gate": {
+  "value": 8,
+  "of": 10,
+  "status": "set by the starting session",
+  "meaning": "Strict successes on dev seeds 94000-94009 (one final candidate run on all ten) before the formal 30 are run once."
+ },
+ "formal": {
+  "episodes": "exp8_eval_episodes.FORMAL (official groups 0-2, repeats 0-9; 30 episodes)",
+  "interval": "Wilson 95%",
+  "runs": "once; an episode that did not play (start-up crash) is retried, a played one never"
+ },
+ "model_cell": {
+  "_about": "Step 4 (the model in full command, door_codex), written 2026-12-11 before any model episode, at the coordinator's conditions.",
+  "readings": {
+   "main": "cut: Arena strict success at or before the moment the model said done (the model's done time from loop/done.json). An episode Arena ended at success before the model said done counts as success (Arena's verdict) and is counted apart as ended_before_done.",
+   "beside": "tail: Arena strict success at any time, also during the 6 s after done (--done-tail-s 6: the body held, nobody asked). Arena still ends the episode at the first strict success.",
+   "also": "legacy, through, fell, unlock_during as for the reference (exp8_judge.judge); the end of each episode; the model's calls, invalid replies, planner refusals, Codex failures, tokens."
+  },
+  "gap": {
+   "points": 25,
+   "alpha": 0.01,
+   "meaning": "Paired over the same 30 episodes against the reference (formal f1, 30/30): exact two-sided McNemar on the discordant pairs. A difference counts only when it is above 25 percentage points AND p < 0.01 (experiment 5's rule). With the reference at 30/30 that is the model at 22/30 or fewer (8 discordant pairs: 26.7 points, p = 0.0078); 23/30 (7 pairs, 23.3 points, p = 0.016) and above is 'no difference measured', never 'the same'."
+  },
+  "runs": "once; an episode that did not play (start-up failure) or that a network drop ended (a Codex call without an answer) is set aside and run again as it was, each one listed; an episode the model played is never rerun. 3 network drops within 10 minutes, or any other Codex failure (usage limit, rate limit, sign-in), stops everything."
+ }
+}
