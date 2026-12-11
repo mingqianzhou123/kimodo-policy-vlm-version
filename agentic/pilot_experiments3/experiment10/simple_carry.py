@@ -6,16 +6,18 @@ commands are written here and use the ground-truth poses of the cracker box and 
 the chain, not a result). Each command is one HITCH request planned from the reference tail, as ``simple_heft.py``
 plans; targets are corrected by the measured root's offset from that tail (as ``KinematicPlanner.plan_walk`` does).
 
-Script (the official demos' grasp, read from three demo replays: right hand from the box's right side, fingers
-forward, wrist ~0.14 m behind and ~0.15 m right of the box centre, ~0.06 m above it):
+Script (the official demos' grasp, read from replays of demos 440-442: the right Dex3 hand from the box's right
+side, fingers forward and pitched down ~13 degrees, a fingertip pinch of thumb_2 against index_1 / middle_1 around the
+box's right edge):
 
   stand        hold the start for ``--stand-s``
-  pre_reach    right wrist to the box frame point (-0.14, -0.21, +0.06), fingers along the box, pitched ``--pitch-deg``
-  reach        right wrist to (-0.14, -0.145, +0.06)
-  close        right Dex3 hand to the demos' closed grip (``CLOSED``), the body holds
-  lift         the wrist up ``--lift-m``
-  turn         180 degrees in place (HITCH's slower timing while a hand is closed)
-  walk         the pelvis to where the held box is above the basket centre
+  pre_reach    right wrist to the box-frame point ``--pre``
+  reach        right wrist to ``--grasp`` (default: demo 440 at its first touch), yaw by ``--yaw-ref``
+  close        right Dex3 hand to the demos' commanded grip (``CLOSED``), the body holds ``--grip-s``
+  lift         the wrist up ``--lift-m`` in ``--lift-s``
+  turn         180 degrees in place (normal timing; ``--slower-carry`` for HITCH's slower one)
+  walk_N       the pelvis to where the held box is above the basket centre, in ``--walk-pieces`` requests (HITCH
+               refuses the whole 1.4 m at the slower timing as over its budget)
   lower        the wrist down until the box bottom is ``--drop-m`` above the basket floor
   open         the hand opens, the body holds
   retract      the wrist back 0.12 m and up 0.08 m (no hand on the box: the official check needs that)
