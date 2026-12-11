@@ -355,7 +355,8 @@ def test_scene_harness_entries():
     main = load_config(HERE/'exp7_harness.json')
     assert main['commanders']['squat_at_stance']['name'] == 'SquatAtStance'
     o = main['commanders']['scripted_lowpick']['options']
-    assert (o['squat_height_m'], o['lean_deg'], o['low_stance_m']) == (.45, 0., .30)
+    assert (o['squat_height_m'], o['lean_deg'], o['low_stance_m']) == (.5, 0., .4)   # the 0.555 tier (12-11)
+    assert 'stance_tol_m' not in o
 
 
 def test_option_b_cells_read_by_the_table(tmp_path):
