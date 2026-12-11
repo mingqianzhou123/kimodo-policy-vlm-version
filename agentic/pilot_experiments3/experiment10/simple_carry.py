@@ -73,8 +73,9 @@ def main():
     p.add_argument('--grasp', type=float, nargs=3, default=[-0.156, -0.129, 0.071],
                    help='grasp wrist, box frame (demo 440 at first touch: -0.156, -0.129, +0.071; fingertip pinch of '
                         'thumb_2 against index_1 / middle_1 around the box right edge)')
-    p.add_argument('--yaw-ref', choices=['heading', 'box'], default='heading',
-                   help="the wrist's yaw: the robot's heading (the demo: wrist ~5 deg off the box, ~0 off the heading) or the box's")
+    p.add_argument('--yaw-ref', choices=['heading', 'box', 'max'], default='heading',
+                   help="the wrist's yaw: the robot's heading (the demo: wrist ~5 deg off the box, ~0 off the heading), the "
+                        "box's (+ --yaw-offset-deg), or the larger (more to the left) of the two")
     p.add_argument('--yaw-offset-deg', type=float, default=0.,
                    help="added to the wrist's yaw (with --yaw-ref box, 4.7 keeps demo 440's wrist-to-box angle)")
     p.add_argument('--slower-carry', action='store_true', help="HITCH's slower timing for the turn and walk")
@@ -286,8 +287,11 @@ def main():
     record('stand')
     bp, bR = d.xpos[box_id].copy(), d.xmat[box_id].reshape(3, 3)
     yaw_box = np.arctan2(bR[1, 0], bR[0, 0])
-    Rw = rot_z((yaw_box if a.yaw_ref == 'box' else sh.heading(d.qpos[3:7]))+np.radians(a.yaw_offset_deg)) @ \
-        rot_y(np.radians(a.pitch_deg))
+    yaw_heading = sh.heading(d.qpos[3:7])
+    yaw_from_box = yaw_box+np.radians(a.yaw_offset_deg)
+    wrist_yaw = {'heading': yaw_heading, 'box': yaw_from_box,
+                 'max': yaw_heading+max(0., sh.wrap(yaw_from_box-yaw_heading))}[a.yaw_ref]
+    Rw = rot_z(wrist_yaw) @ rot_y(np.radians(a.pitch_deg))
     box_frame = rot_z(yaw_box)
     ok = True
     for name, local, dur in (('pre_reach', a.pre, 1.5), ('reach', a.grasp, 1.0)):
