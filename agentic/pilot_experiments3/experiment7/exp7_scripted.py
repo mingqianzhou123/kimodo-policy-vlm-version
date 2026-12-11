@@ -200,7 +200,7 @@ class LowPickScript(EXP3.TaskScript):
     # defaults = step 1's starting point (README, step 1 result): pelvis 0.45, no lean command, box centre 0.30 m ahead
     def __init__(self, task, squat_height_m=.45, lean_deg=0., low_stance_m=.30, low_lift_m=.08, stand_height_m=.76,
                  posture_order='squat_first', approach_tries=5, stance_tol_m=.04, face_box=False,
-                 stand_steps_m=None, **options):
+                 stand_steps_m=None, approach_back_m=0., open_extra_m=0., **options):
         super().__init__(task, **options)
         if posture_order not in ('squat_first', 'lean_first'):
             raise ValueError(posture_order)
@@ -214,6 +214,12 @@ class LowPickScript(EXP3.TaskScript):
         # stand_steps_m (12-11, step 3 d3): rise holding the box through these pelvis heights, the held hand targets
         # re-set from the measured wrists after each; one rise 0.50 -> 0.76 was refused at body 0.61 (d2, d3 90000)
         self.stand_steps_m = [float(h) for h in stand_steps_m] if stand_steps_m else None
+        # approach_back_m (12-11, step 3 d5 90005): first walk to a point this much farther back on the approach line,
+        # then straight in; a diagonal walk to the stance passed 0.25 m from the box centre and a hand knocked it off
+        self.approach_back_m, self.lined_up = float(approach_back_m), False
+        # open_extra_m (12-11, step 3 d5 90003 / 90006): the open hands this much wider each side above and beside the
+        # box; the open left thumb tip pressed the box 12-29 N there and the closing hand flung it off the column
+        self.open_extra_m = float(open_extra_m)
 
     def approach_yaw(self, box):
         """Heading of the low-pick approach, radians: 0, or the yaw of the box face nearest +x (face_box)."""
@@ -247,6 +253,11 @@ class LowPickScript(EXP3.TaskScript):
             points = np.asarray(w['pre' if key == 'over' else key], float).copy()
             if key == 'over':   # above the 'pre' pose, as P&PBox's reference comes down beside the box
                 points[:, 2] += self.over_m
+            if key in ('over', 'pre') and self.open_extra_m:
+                out = (points[0]-points[1])*[1, 1, 0]
+                out /= max(np.linalg.norm(out), 1e-9)
+                points[0] += self.open_extra_m*out
+                points[1] -= self.open_extra_m*out
             return {'type': 'hand_pose', 'duration_s': float(duration),
                     'hands': {s: EXP3.pose(s, points[i], w[rotation_key][i]) for i, s in enumerate(('left', 'right'))}}
         return command
@@ -283,6 +294,15 @@ class LowPickScript(EXP3.TaskScript):
             if self.stage == 'start':
                 self.stage, self.tries = 'approach', 0
             goal = self.stance_goal(box)
+            if self.approach_back_m and not self.lined_up:
+                yaw = self.approach_yaw(box)
+                line = [goal[0]-self.approach_back_m*np.cos(yaw), goal[1]-self.approach_back_m*np.sin(yaw)]
+                step = self.face(observation, float(np.degrees(yaw))) or self.walk_to(observation, line, .10)
+                if step and self.tries < 3:
+                    self.tries += 1
+                    self.queue = [step]
+                    return
+                self.lined_up, self.tries = True, 0
             step = self.face(observation, float(np.degrees(self.approach_yaw(box)))) or self.walk_to(observation, goal, self.stance_tol_m)
             if step and self.tries < self.approach_tries:
                 self.tries += 1

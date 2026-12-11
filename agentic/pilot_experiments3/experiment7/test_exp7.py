@@ -426,3 +426,22 @@ def test_stand_steps_rise_in_stages_regripping_between():
     assert heights == [.45, .58, .66, .76]
     i = [k for k, c in enumerate(kinds) if c['type'] == 'pelvis_height']
     assert all(kinds[j+1]['type'] == 'hand_pose' and 'palm' not in kinds[j+1]['hands']['left'] for j in i[1:3])
+
+
+def test_approach_back_lines_up_before_walking_in():
+    s = scripted.LowPickScript('pp_box', **main2_options(), low_stance_m=.4, approach_back_m=.35)
+    first = s.next(low_observation([-1.6, -5.0]))   # box at (-0.95, -4.6): line-up point (-1.70, -4.6)
+    assert first['type'] == 'walk' and first['forward_m'] == pytest.approx(-.10) and first['left_m'] == pytest.approx(.40)
+    nxt = s.next(low_observation([-1.70, -4.6]))
+    assert nxt['type'] == 'walk' and nxt['forward_m'] == pytest.approx(.35) and nxt['left_m'] == pytest.approx(0.)
+    assert s.next(low_observation([-1.35, -4.6]))['type'] == 'pelvis_height'
+
+
+def test_open_extra_widens_only_the_open_hands():
+    base = scripted.LowPickScript('pp_box', **main2_options())
+    wide = scripted.LowPickScript('pp_box', **main2_options(), open_extra_m=.04)
+    o = low_observation([-1.25, -4.6])
+    for key, extra in (('over', .08), ('pre', .08), ('squeeze', 0.)):
+        a, b = (s.both(key)(o, 1.)['hands'] for s in (base, wide))
+        gap = lambda h: h['left']['position'][1]-h['right']['position'][1]
+        assert gap(b)-gap(a) == pytest.approx(extra)
