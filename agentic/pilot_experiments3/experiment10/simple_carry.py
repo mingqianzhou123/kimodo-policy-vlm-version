@@ -63,10 +63,13 @@ def main():
     p.add_argument('--params', choices=['simple', 'heft'], default='simple')
     p.add_argument('--hitch-xml', type=Path)
     p.add_argument('--stand-s', type=float, default=0.5)
-    p.add_argument('--pitch-deg', type=float, default=14., help='fingers pitched down (the demos: 13-16 at the lift)')
-    p.add_argument('--pre', type=float, nargs=3, default=[-0.16, -0.21, 0.07], help='pre-reach wrist, box frame')
-    p.add_argument('--grasp', type=float, nargs=3, default=[-0.12, -0.15, 0.07],
-                   help='grasp wrist, box frame (the demos at the lift: -0.11..-0.12, -0.15..-0.16, +0.04..+0.07)')
+    p.add_argument('--pitch-deg', type=float, default=13.5, help='fingers pitched down (demo 440 at first touch: 13.5)')
+    p.add_argument('--pre', type=float, nargs=3, default=[-0.17, -0.20, 0.07], help='pre-reach wrist, box frame')
+    p.add_argument('--grasp', type=float, nargs=3, default=[-0.156, -0.129, 0.071],
+                   help='grasp wrist, box frame (demo 440 at first touch: -0.156, -0.129, +0.071; fingertip pinch of '
+                        'thumb_2 against index_1 / middle_1 around the box right edge)')
+    p.add_argument('--yaw-ref', choices=['heading', 'box'], default='heading',
+                   help="the wrist's yaw: the robot's heading (the demo: wrist ~5 deg off the box, ~0 off the heading) or the box's")
     p.add_argument('--slower-carry', action='store_true', help="HITCH's slower timing for the turn and walk")
     p.add_argument('--walk-pieces', type=int, default=2, help='the walk to table 2 in this many equal requests')
     p.add_argument('--lift-m', type=float, default=0.20)
@@ -269,7 +272,7 @@ def main():
     record('stand')
     bp, bR = d.xpos[box_id].copy(), d.xmat[box_id].reshape(3, 3)
     yaw_box = np.arctan2(bR[1, 0], bR[0, 0])
-    Rw = rot_z(yaw_box) @ rot_y(np.radians(a.pitch_deg))
+    Rw = rot_z(yaw_box if a.yaw_ref == 'box' else sh.heading(d.qpos[3:7])) @ rot_y(np.radians(a.pitch_deg))
     box_frame = rot_z(yaw_box)
     ok = True
     for name, local, dur in (('pre_reach', a.pre, 1.5), ('reach', a.grasp, 1.0)):
