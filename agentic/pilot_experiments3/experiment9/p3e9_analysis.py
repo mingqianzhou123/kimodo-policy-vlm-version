@@ -139,10 +139,11 @@ def at_moment(episode, span, active_pose):
     for n, f in bodies.items():
         per_side[side_of(n)] += f
     gap = float(np.median([np.linalg.norm(np.subtract(*np.asarray(s['wrist_pos'], float)[:2])) for s in rows]))
+    half_y = float(np.median([abs(s['wrist_pos'][0][1]-s['wrist_pos'][1][1])/2 for s in rows]))
     vec = lambda k: float(np.median([(s.get('box_contact') or {}).get(k, np.nan) for s in rows]))
     tg = target_gap(active_pose)
     return {'bodies': bodies, 'sum_of_bodies_n': dict(per_side), 'vector_sum_n': {'left': vec('left_n'), 'right': vec('right_n')},
-            'wrist_gap_m': gap, 'target_gap_m': tg, 'press_per_hand_m': None if tg is None else (gap-tg)/2,
+            'wrist_gap_m': gap, 'target_gap_m': tg, 'half_gap_y_m': half_y, 'press_per_hand_m': None if tg is None else (gap-tg)/2,
             'box_dz_m': float(np.median([next(o for o in s['objects'] if o['name'] == 'box')['position'][2] for s in rows]))}
 
 
@@ -209,7 +210,7 @@ def episode_row(run, tools):
     row['moments'] = {}
     for k in MOMENTS:
         span = spans[k]
-        row['moments'][k] = None if span is None else at_moment(episode, span, pose_at(episode, span[1]))
+        row['moments'][k] = None if span is None else at_moment(episode, span, pose_at(episode, (span[0]+span[1])/2))
     return row
 
 
@@ -329,11 +330,40 @@ def old_check(cells, keys, name='orig'):
             + f'；带 6 s 读数失败的：{"、".join(fails) or "无"}（旧记录只有 g0r05）。', '']
 
 
+def touch_table(pattern):
+    """README: per layout (episode seed), half the wrists' measured y distance over the last 0.2 s of the squeeze in
+    the original condition (the 'closed' moment), where the box held the wrists apart."""
+    from kimodo_vla.agent.episode_log import load_episode
+    import p3e9_press
+    out = {}
+    for run in sorted(p for p in RUNS.glob(pattern) if (p/'loop').is_dir() and EPISODE.search(p.name)):
+        episode = load_episode(run)
+        _, squeeze, _ = grasp_commands(episode)
+        if squeeze is None:
+            continue
+        t = end_time(squeeze)
+        rows = window(episode['steps'], t-.2, t)
+        out[str(p3e9_press.episode_seed_of(run))] = round(float(np.median(
+            [abs(s['wrist_pos'][0][1]-s['wrist_pos'][1][1])/2 for s in rows])), 5)
+    return out
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'PATTERN'), required=True)
+    p.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'PATTERN'))
+    p.add_argument('--touch-table', nargs=2, metavar=('ORIG_PATTERN', 'OUT_NAME'),
+                   help='Write the touch table (runs folder / OUT_NAME) from the original condition\'s runs')
     p.add_argument('--out', type=Path)
     a = p.parse_args()
+    if a.touch_table:
+        table = touch_table(a.touch_table[0])
+        values = list(table.values())
+        target = RUNS/a.touch_table[1]
+        if target.exists():
+            raise SystemExit(f'{target} exists: a touch table is written once')
+        target.write_text(json.dumps({'_about': f'p3e9 touch table from {a.touch_table[0]}', **table}, indent=1))
+        print(f'{len(table)} layouts, median {np.median(values):.4f}, range {min(values):.4f}-{max(values):.4f} -> {target}')
+        return
     tools = {}
     cells = {name: cell(pattern, tools) for name, pattern in a.cell}
     keys = sorted(set.intersection(*(set(v) for v in cells.values())))
