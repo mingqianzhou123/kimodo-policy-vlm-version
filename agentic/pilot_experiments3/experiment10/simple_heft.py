@@ -56,6 +56,33 @@ MOTIONS = {
 DEFAULT_MOTIONS = ['stand', 'forward_0.5', 'turn_left_90', 'turn_left_90b', 'forward_1.4', 'sidestep_0.3']
 
 
+class HitchClient:
+    """``kimodo_vla.agent.kinematic.HitchClient`` without its import chain (SIMPLE's environment lacks the model's
+    packages): ``kimodo_vla/agent/hitch_server.py`` in HITCH's environment, one JSON line each way."""
+
+    def __init__(self, python, hand='dex3'):
+        import subprocess
+        if not python:
+            raise ValueError('set $HITCH_PYTHON (HITCH/.venv/bin/python)')
+        env = {**os.environ, 'WBC_HAND': hand}
+        self.process = subprocess.Popen([str(python), '-u', str(ROOT/'kimodo_vla/agent/hitch_server.py')],
+                                        stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+        ready = self.read()
+        if not ready.get('ready'):
+            raise RuntimeError(f'HITCH helper did not start: {ready}')
+
+    def read(self):
+        line = self.process.stdout.readline()
+        if not line:
+            raise RuntimeError(f'HITCH helper exited ({self.process.poll()})')
+        return json.loads(line)
+
+    def plan(self, message):
+        self.process.stdin.write(json.dumps(message)+'\n')
+        self.process.stdin.flush()
+        return self.read()
+
+
 def heading(q):
     w, x, y, z = q
     return float(np.arctan2(2*(w*z+x*y), 1-2*(y*y+z*z)))
@@ -115,7 +142,6 @@ def main():
     import gymnasium as gym
     import simple.envs  # noqa: F401  (registers the environments)
     from simple.core.action import ActionCmd
-    from kimodo_vla.agent.kinematic import HitchClient
 
     cfg = sonic_config()
     conf, fps = load_episode(a.data_dir, a.episode)
