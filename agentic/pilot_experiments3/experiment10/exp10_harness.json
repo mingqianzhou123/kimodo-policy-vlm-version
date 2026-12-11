@@ -1,0 +1,54 @@
+{
+  "_about": "Experiment 3-10 (SIMPLE cross-table carry): what the command loop runs with, read by agentic/scripts/serve_oracle.py --command-loop with --command-task simple_carry --tracker heft. The simulator side is simple_bridge.py. Budgets and limits are experiment 3's (exp3_harness.json); the planner is the kinematic one (HITCH).",
+  "tasks": {
+    "simple_carry": {
+      "task_text": "Pick up the cracker box from the table in front of you and put it into the basket on the other table behind you."
+    }
+  },
+  "budgets": {
+    "max_commands": 40,
+    "max_commander_calls": 60,
+    "max_refused_in_row": 3,
+    "max_episode_s": null,
+    "start_hold_s": 0.6,
+    "capture_hold_steps": 5
+  },
+  "limits": {
+    "walk_max_m": 2.0,
+    "walk_min_m": 0.02,
+    "turn_max_deg": 180,
+    "turn_min_deg": 2,
+    "pelvis_height_m": [0.4, 0.8],
+    "behind_feet_m": [0.0, 0.3],
+    "torso_pitch_deg": [0, 45],
+    "hand_duration_s": [0.5, 4.0],
+    "hand_default_duration_s": 1.5,
+    "workspace_radius_m": 1.2,
+    "min_palm_finger_angle_deg": 45
+  },
+  "planner": {
+    "_about": "kimodo_vla/agent/kinematic.py SETTINGS. hand_toggle_s 1.0 = simple_carry.py's --grip-s; slower_when_carrying off (simple_carry.py step 3b: HITCH's slower timing took 7.9 s for the 180 degree turn and refused the 1.4 m walk as over budget). Walks are walked off again as in experiment 3 (move_corrections 2) unless a commander sets it.",
+    "name": "hitch",
+    "hand_toggle_s": 1.0,
+    "slower_when_carrying": false,
+    "wrist_feedback": false,
+    "walk_tolerance_m": 0.08,
+    "turn_tolerance_deg": 6,
+    "move_corrections": 2
+  },
+  "commanders": {
+    "scripted_carry": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "CarryScript",
+      "planner": {"move_corrections": 0},
+      "_about": "simple_carry.py's fixed carry (40/40 by direct HITCH requests) as commands, from the ground-truth objects: the bridge check. No correction walks, as the direct script."
+    },
+    "scripted_carry_corrections": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "CarryScript",
+      "_about": "As scripted_carry, with the planner's correction walks (move_corrections 2, the loop's default)."
+    }
+  }
+}
