@@ -388,6 +388,12 @@ HITCH 规划器规定：骨盆高度一次变化超过 **10 cm**（`src/wbc/plan
 - 只在开发种子上调（90000–90009 调规则；定稿后 90010–90019 没看过的各跑 1 次单独报）。
 - **成功判定**：和 P&PBox 同一条、同一个冻结判定程序（`judge.py` + `exp3_thresholds.json`）：Arena 判成功，并且张手指令后 5 s 箱子还在目标层板上、两只手对箱子的力都 < 1 N。
 - **什么时候上正式回合**：开发种子上 10 个里大约 8 个成功。然后在**固定的 30 个官方回合**（实验 4、5 的 `exp3eval-pp_box-episodes-sub30.json`，组种子 0–2 × 重复 0–9，箱子按上面的方法放低）上参考单独跑 1 次，只测不调：报成功数和 95% Wilson 区间、失败落在哪一环（走近 / 下蹲够箱 / 夹起 / 起身 / 搬运 / 放下松手）、有没有摔倒。正式回合的设置（代码提交号、选项）在开跑前写进这里。
+- **正式回合的设置（12-11 21:40 写，没看过的种子出结果之前；那 10 个里大约 8 个成功才跑）**：
+  - 代码 e526e13（规则定稿那一版，开发机上启动脚本查提交号，对不上不跑）；指令来源 `scripted_lowpick`，选项就是 `exp7_harness.json` 里现在这些，一个不改。
+  - 回合：固定的 30 个 `exp3eval-pp_box-episodes-sub30.json`（组种子 0–2 × 重复 0–9）。开发机 `_local/runs/` 下这份的 sha256 = 6a03ffc49fe0afecd905a2aa18dacb9e5dffe2a205cb2342e2900ff060179cdc，前 20 位和实验 4、5 记的一致。
+  - 启动：`exp3_run.py --config agentic/pilot_experiments3/experiment7/exp7_harness.json --prefix p3e7 --task pp_box --commander scripted_lowpick --tag ref --gpus 0 --episodes <上面的清单> --formal --condition formal --steps 7000 -- --tracker heft --after-success-steps 1500 --log-feet --log-knees --low-box 0.45 0.45 --low-box-side 0.10 --gpu-min-free-mib 16384`。T2M-PLUS 卡 0，一次一个回合。运行文件夹 `p3e7eval-pp_box-scripted_lowpick-ref-g<组>r<重复>`。模拟器崩了、没拿到 Arena 结论的回合照 `exp3_run.py` 原样重跑，只算跑完的。
+  - 只测不调：中途不改代码、不挑回合。冻结判定程序 `exp3_judge.py` 在开发机上判。报成功数和 95% Wilson 区间、失败落在哪一环（判定程序的 1–5 环，再按回合记录对到 走近 / 下蹲够箱 / 夹起 / 起身 / 搬运 / 放下松手）、有没有摔倒（骨盆 < 0.40 m）。
+  - 箱子放低的方法照第 2 步（`--low-box 0.45 0.45 --low-box-side 0.10`：0.10 m 柱子、箱子中心 0.555）。官方回合里箱子离桌子、货架多远事先没看，贴得太近的回合照实算失败。
 - **止损**：到 12-12（周六）晚上参考还没有一次完整做成，就停下来报告现状。
 
 ## 第 4 步：Codex（参考过了以后，先告诉总控）
