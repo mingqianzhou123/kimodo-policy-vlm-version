@@ -63,7 +63,12 @@ def main():
     p.add_argument('--params', choices=['simple', 'heft'], default='simple')
     p.add_argument('--hitch-xml', type=Path)
     p.add_argument('--stand-s', type=float, default=0.5)
-    p.add_argument('--pitch-deg', type=float, default=10.)
+    p.add_argument('--pitch-deg', type=float, default=14., help='fingers pitched down (the demos: 13-16 at the lift)')
+    p.add_argument('--pre', type=float, nargs=3, default=[-0.16, -0.21, 0.07], help='pre-reach wrist, box frame')
+    p.add_argument('--grasp', type=float, nargs=3, default=[-0.12, -0.15, 0.07],
+                   help='grasp wrist, box frame (the demos at the lift: -0.11..-0.12, -0.15..-0.16, +0.04..+0.07)')
+    p.add_argument('--slower-carry', action='store_true', help="HITCH's slower timing for the turn and walk")
+    p.add_argument('--walk-pieces', type=int, default=2, help='the walk to table 2 in this many equal requests')
     p.add_argument('--lift-m', type=float, default=0.20)
     p.add_argument('--drop-m', type=float, default=0.05)
     p.add_argument('--settle-s', type=float, default=0.3, help='hold after each planned motion')
@@ -126,13 +131,20 @@ def main():
     basket_lo, basket_hi = aabb(basket_id)
     box_rest_z = float(d.xpos[box_id][2])
 
-    def contacts():
-        n = 0
+    def contact_bodies():
+        names = []
         for c in d.contact[:d.ncon]:
             b1, b2 = m.geom_bodyid[c.geom1], m.geom_bodyid[c.geom2]
-            if (b1 in hand_bodies and m.body_rootid[b2] == box_id) or (b2 in hand_bodies and m.body_rootid[b1] == box_id):
-                n += 1
-        return n
+            if b1 in hand_bodies and m.body_rootid[b2] == box_id:
+                names.append(m.body(b1).name)
+            elif b2 in hand_bodies and m.body_rootid[b1] == box_id:
+                names.append(m.body(b2).name)
+        return names
+
+    def contacts():
+        return len(contact_bodies())
+
+    rh_adr = robot.right_hand_index+robot.qpos_offset-1
 
     q0 = d.qpos[qadr].copy()
     ref = Reference(d.qpos[:3].copy(), d.qpos[3:7].copy(), q0)
@@ -221,7 +233,10 @@ def main():
                'frames': None if world is None else len(world), 'pelvis': d.qpos[:3].tolist(),
                'yaw_deg': float(np.degrees(sh.heading(d.qpos[3:7]))), 'wrist': w.tolist(),
                'box': d.xpos[box_id].tolist(), 'box_lift_m': float(d.xpos[box_id][2]-box_rest_z),
-               'hand_box_contacts': contacts(), 'reward': state['reward'], 'success_step': state['success_step'],
+               'hand_box_contacts': contacts(), 'contact_bodies': sorted(set(contact_bodies())),
+               'right_hand_q': d.qpos[rh_adr].round(3).tolist(),
+               'box_in_wrist': (d.xmat[wrist_id].reshape(3, 3).T @ (d.xpos[box_id]-w)).round(3).tolist(),
+               'box_yaw_deg': float(np.degrees(np.arctan2(d.xmat[box_id][3], d.xmat[box_id][0]))), 'reward': state['reward'], 'success_step': state['success_step'],
                'fell': state['min_z'] < 0.4}
         if goal is not None:
             row['wrist_error_m'] = float(np.linalg.norm(w-np.asarray(goal)))
@@ -251,7 +266,7 @@ def main():
     Rw = rot_z(yaw_box) @ rot_y(np.radians(a.pitch_deg))
     box_frame = rot_z(yaw_box)
     ok = True
-    for name, local, dur in (('pre_reach', [-0.14, -0.21, 0.06], 1.5), ('reach', [-0.14, -0.145, 0.06], 1.0)):
+    for name, local, dur in (('pre_reach', a.pre, 1.5), ('reach', a.grasp, 1.0)):
         goal = bp+box_frame @ np.array(local)
         ok = run_motion(name, wrists=target(goal, Rw, dur), goal=goal)
         if not ok or done():
@@ -262,21 +277,24 @@ def main():
         record('close')
         w, wR = wrist_world()
         goal = w+np.array([0, 0, a.lift_m])
-        ok = run_motion('lift', wrists=target(goal, wR, 1.5), goal=goal, slower=True)
+        ok = run_motion('lift', wrists=target(goal, wR, 1.5), goal=goal)
     if ok and not done():
-        ok = run_motion('turn', request={'walk': {'target': [0., 0.], 'turn_deg': 180}}, slower=True, settle=0.5)
+        ok = run_motion('turn', request={'walk': {'target': [0., 0.], 'turn_deg': 180}}, slower=a.slower_carry, settle=0.5)
     if ok and not done():
         # where the pelvis must stand so the held box's centre is above the basket centre
         w, _ = wrist_world()
         box_from_pelvis = d.xpos[box_id][:2]-d.qpos[:2]
         basket_c = (basket_lo[:2]+basket_hi[:2])/2
         pelvis_goal = basket_c-box_from_pelvis
-        yaw = sh.heading(ref.root_quat[-1])
-        dxy = pelvis_goal-d.qpos[:2]
-        local = [float(np.cos(yaw)*dxy[0]+np.sin(yaw)*dxy[1]), float(-np.sin(yaw)*dxy[0]+np.cos(yaw)*dxy[1])]
-        ok = run_motion('walk', request={'walk': {'target': [round(v, 4) for v in local], 'turn_deg': 0}}, slower=True,
-                        settle=0.5)
-        rows[-1]['pelvis_goal'] = pelvis_goal.tolist()
+        for piece in range(a.walk_pieces):
+            yaw = sh.heading(ref.root_quat[-1])
+            dxy = (pelvis_goal-d.qpos[:2])/(a.walk_pieces-piece)
+            local = [float(np.cos(yaw)*dxy[0]+np.sin(yaw)*dxy[1]), float(-np.sin(yaw)*dxy[0]+np.cos(yaw)*dxy[1])]
+            ok = run_motion(f'walk_{piece+1}', request={'walk': {'target': [round(v, 4) for v in local], 'turn_deg': 0}},
+                            slower=a.slower_carry, settle=0.5 if piece == a.walk_pieces-1 else 0.)
+            rows[-1]['pelvis_goal'] = pelvis_goal.tolist()
+            if not ok or done():
+                break
     if ok and not done():
         w, wR = wrist_world()
         box_lo, box_hi = aabb(box_id)
