@@ -36,7 +36,7 @@
     "squat_height_m": 0.5,
     "lean_deg": 0.0,
     "low_stance_m": 0.4,
-    "low_lift_m": 0.08,
+    "low_lift_m": 0.25,
     "stand_height_m": 0.76,
     "posture_order": "squat_first",
     "face_box": true
