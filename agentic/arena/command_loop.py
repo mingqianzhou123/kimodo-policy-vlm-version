@@ -8,6 +8,13 @@ and wrists, hand command, object poses, contact forces and Arena's own success c
 reply says ``end`` it stops the episode the way the grasp loop does. Nothing here changes mass,
 friction, geometry or any shared asset; the box only gains a contact report (``grasp_scene``).
 
+DoubleDesk (``dd_basket``, third pilot batch, experiment 6): the hammer (scene key ``object_l``, centre of mass as
+Arena reads it), the basket as turned, Arena's own goal box, the two tables found by height; the hammer's contact
+forces by source (``hammer_scene``'s report); Arena's success as its reward computes it (the hammer's centre of mass
+in the goal box and not on the floor). ``COMMAND_CLOSE_AMOUNT`` (set by the launcher only for a commander with
+``close_amount``, e.g. {"right": 0.6}): a closed hand goes that fraction of the way from Arena's open pose to its fist,
+as the first batch's hammer grasp (Arena's full fist squeezed the handle out, experiment 1b).
+
 Experiment 4's step 4 (``COMMAND_ATTACH``, set by the launcher only for a commander with ``attach_box``): when both
 hands become closed with both measured wrists inside the box's graspable region (the five-link judge's link-2
 position ranges, in the robot-aligned box frame), the box is fixed to the hands: before every control step its pose
@@ -25,7 +32,9 @@ from kimodo_vla.oracle.geometry import rotation_wxyz
 
 TASK_MODULES = {'pp_box': 'tasks.g1_tasks.move_pickplace_box_g1_29dof_dex3_wholebody.mdp.rewards',
                 'sit_sofa': 'tasks.g1_tasks.move_sit_sofa_g1_29dof_dex3_wholebody.mdp.rewards',
-                'vision_navi': 'tasks.g1_tasks.move_small_warehouse_vision_navigation_g1_29dof_dex3_wholebody.mdp.rewards'}
+                'vision_navi': 'tasks.g1_tasks.move_small_warehouse_vision_navigation_g1_29dof_dex3_wholebody.mdp.rewards',
+                # third pilot batch, experiment 6: DoubleDesk, the hammer from one table into the basket on the other
+                'dd_basket': 'tasks.g1_tasks.move_pickplace_doubledesk_g1_29dof_dex3_wholebody.mdp.rewards'}
 NAVI_OBSTACLES = ('Obstacle01_A', 'Obstacle01_B', 'Obstacle01_C', 'Obstacle02_A', 'Obstacle02_B', 'Obstacle02_C')
 # Arena's own list of bodies that count as sitting (move_sit_sofa .../mdp/rewards.py), read here as the hip contact.
 HIP_BODIES = ('pelvis', 'pelvis_contour_link', 'imu_in_pelvis', 'waist_yaw_link', 'waist_roll_link', 'waist_pitch_link',
@@ -118,6 +127,46 @@ class Hooks:
         size = (high-low)*np.linalg.norm(axes, axis=1)
         return {'center': centre.tolist(), 'yaw_deg': float(np.degrees(np.arctan2(axes[0, 1], axes[0, 0]))),
                 'size': size.tolist()}
+
+    def turned_box(self, path):
+        """A prim's own box in the world (experiment 6, the DoubleDesk basket), from the world positions of its mesh
+        points: the smallest-area rectangle around them on the floor plane (angles searched every 0.25 degrees, then
+        refined to 0.01), with the height range. Centre, yaw of the rectangle's first edge (degrees, in [-45, 45)),
+        edge lengths, and the axis-aligned box of the points (``axis_aligned``, to check against the stage's). Arena
+        turns the basket by up to +-45 degrees per layout; the turn is not all on the basket prim's own transform."""
+        import omni.usd
+        from pxr import Usd, UsdGeom
+        prim = omni.usd.get_context().get_stage().GetPrimAtPath(path)
+        if not prim or not prim.IsValid():
+            return None
+        cache, points = UsdGeom.XformCache(Usd.TimeCode.Default()), []
+        for part in Usd.PrimRange(prim):
+            if not part.IsA(UsdGeom.Mesh) or UsdGeom.Imageable(part).ComputeVisibility() == UsdGeom.Tokens.invisible:
+                continue
+            local = UsdGeom.Mesh(part).GetPointsAttr().Get()
+            if not local:
+                continue
+            matrix = np.array(cache.GetLocalToWorldTransform(part), dtype=float)
+            local = np.asarray(local, dtype=float)
+            points.append(local@matrix[:3, :3]+matrix[3, :3])
+        if not points:
+            return None
+        points = np.concatenate(points)
+        xy = points[:, :2]
+
+        def area(deg):
+            c, s = np.cos(np.radians(deg)), np.sin(np.radians(deg))
+            u, v = xy@[c, s], xy@[-s, c]
+            return (u.max()-u.min())*(v.max()-v.min())
+        best = min(np.arange(-45., 45., .25), key=area)
+        best = float(min(np.arange(best-.25, best+.25, .01), key=area))
+        c, s = np.cos(np.radians(best)), np.sin(np.radians(best))
+        u, v = xy@[c, s], xy@[-s, c]
+        mid_u, mid_v = (u.max()+u.min())/2, (v.max()+v.min())/2
+        centre = [mid_u*c-mid_v*s, mid_u*s+mid_v*c, float((points[:, 2].max()+points[:, 2].min())/2)]
+        return {'center': [float(centre[0]), float(centre[1]), centre[2]], 'yaw_deg': best,
+                'size': [float(u.max()-u.min()), float(v.max()-v.min()), float(points[:, 2].max()-points[:, 2].min())],
+                'axis_aligned': [points.min(0).tolist(), points.max(0).tolist()], 'points': int(len(points))}
 
     def board_levels(self, path, gap_m=.05):
         """World heights (bottom, top) of the slabs of a mesh made of horizontal boards (the shelf's boards are one
@@ -263,6 +312,8 @@ class Hooks:
                     sizes[key], raw[key] = size, seen[path]
             extra.update({'target_region': [region_kind, list(values)], 'obstacle_sizes_m': sizes,
                           'obstacle_stage_boxes': raw})
+        elif self.task == 'dd_basket':
+            self.desk_objects(objects, extra)
         else:
             seat = self.rewards._get_sofa_seat_boxes_world(self.env)[0]
             if seat is None:
@@ -290,7 +341,90 @@ class Hooks:
         self.static = (objects, extra)
         return self.static
 
+    # ---- DoubleDesk (experiment 6) ------------------------------------------------------------
+    def desk_objects(self, objects, extra):
+        """The basket (as turned), Arena's goal box(es), and the two tables: every collision prim of the room whose top
+        is at table height (0.70-0.80 m) with a footprint of at least 0.4 m each way, the one under (or nearest) the
+        hammer named hammer_table and the one under the basket basket_table. Read once, after the reset placed them."""
+        from pxr import Usd, UsdPhysics
+        import omni.usd
+        origin = self.env.scene.env_origins[0].detach().cpu().numpy().astype(float)
+        goals = [list(map(float, b)) for b in self.rewards._get_goal_boxes_local(self.env)]
+        for i, (x0, x1, y0, y1, z0, z1) in enumerate(goals):
+            objects.append(region('basket_goal' if i == 0 else f'basket_goal_{i}', origin+[x0, y0, z0], origin+[x1, y1, z1],
+                                  note='Arena counts the task done while the hammer centre of mass is inside this box'))
+        basket = self.stage_bounds('/World/envs/env_0/Basket')
+        # oriented_bounds read the basket as not turned (0 degrees, the axis-aligned size) on the first runs
+        # (2026-12-11), while its axis-aligned box grew with Arena's turn; turned_box reads it from the mesh points.
+        oriented, extra['basket_oriented_bounds'] = self.turned_box('/World/envs/env_0/Basket'), self.oriented_bounds('/World/envs/env_0/Basket')
+        if oriented is not None and basket is not None:
+            extra['basket_turned_check'] = {'axis_aligned_from_turned_box': oriented.pop('axis_aligned'), 'mesh_points': oriented.pop('points'),
+                                            'stage_axis_aligned': [list(basket[0]), list(basket[1])]}
+        if basket is not None:
+            objects.append(region('basket', *basket, oriented=oriented,
+                                  note='oriented: the basket as turned in the world (centre, yaw of its x axis, edge lengths)'))
+        tables, room = [], self.parts('/World/envs/env_0/Room')
+        # development 2026-12-11: carrying, the robot sagged and lunged near pelvis y -1.6 between the tables in three
+        # runs; record every room part with collision below 0.5 m that reaches into the floor between the tables
+        extra['corridor_parts'] = [{k: part[k] for k in ('path', 'min', 'max', 'collision', 'approximation', 'collision_enabled')
+                                    if k in part} for part in room
+                                   if part['collision'] and part['min'][2] < .5 and part['min'][0] < -1.2 and part['max'][0] > -3.9
+                                   and part['min'][1] < -.35 and part['max'][1] > -2.95][:80]
+        for part in room:
+            low, high = np.asarray(part['min']), np.asarray(part['max'])
+            size = high-low
+            if part['collision'] and .70 <= high[2] <= .80 and size[2] > .4 and min(size[:2]) >= .4 and max(size[:2]) < 4.:
+                tables.append(part)
+        # nested prims of one table: keep the largest footprint among those that overlap
+        tables.sort(key=lambda t: -(t['max'][0]-t['min'][0])*(t['max'][1]-t['min'][1]))
+        kept = []
+        for t in tables:
+            if not any(t['min'][0] >= k['min'][0]-.01 and t['max'][0] <= k['max'][0]+.01 and t['min'][1] >= k['min'][1]-.01
+                       and t['max'][1] <= k['max'][1]+.01 for k in kept):
+                kept.append(t)
+        hammer = self.env.scene['object_l'].data.root_com_pos_w[0].detach().cpu().numpy().astype(float)
+        centre = (np.asarray(basket[0])+np.asarray(basket[1]))/2 if basket is not None else None
+        named = {}
+        for name, point in (('hammer_table', hammer), ('basket_table', centre)):
+            if point is None or not kept:
+                continue
+            gap = lambda t: float(np.linalg.norm(np.maximum(0., np.maximum(np.asarray(t['min'][:2])-point[:2],
+                                                                            point[:2]-np.asarray(t['max'][:2])))))
+            best = min(kept, key=gap)
+            named[name] = best
+            objects.append(region(name, best['min'], best['max'], top_z=best['max'][2], path=best['path']))
+        stage = omni.usd.get_context().get_stage()
+        rigid = [str(q.GetPath()) for q in Usd.PrimRange(stage.GetPrimAtPath('/World/envs/env_0/Basket'))
+                 if q.HasAPI(UsdPhysics.RigidBodyAPI)]
+        scene = json.loads((self.run/'hammer-scene.json').read_text()) if (self.run/'hammer-scene.json').exists() else {}
+        extra.update({'goal_boxes_local': goals, 'goal_source': getattr(self.env, '_ppdd_goal_boxes_source', None),
+                      'env_origin': origin.tolist(), 'table_candidates': kept, 'basket_rigid_bodies': rigid,
+                      'ground_drop_z': float(self.rewards._DEFAULT_TABLE_SURFACE_Z-.30),
+                      'hammer_local_bounds': scene.get('hammer_local_bounds'), 'hammer_body': scene.get('hammer_body')})
+
+    def hammer(self):
+        """The hammer: centre of mass as Arena reads it ('position'), the body frame ('link_position'), its turn."""
+        data = self.env.scene['object_l'].data
+        cpu = lambda x: x[0].detach().cpu().numpy().astype(float)
+        quat = cpu(data.root_quat_w)
+        bounds = self.static_objects()[1].get('hammer_local_bounds') if self.static is not None else None
+        size = (np.asarray(bounds[1])-np.asarray(bounds[0])).tolist() if bounds else None
+        return [{'name': 'hammer', 'kind': 'object', 'position': cpu(data.root_com_pos_w).tolist(),
+                 'link_position': cpu(data.root_pos_w).tolist(), 'yaw_deg': yaw_deg(quat), 'quat_wxyz': quat.tolist(),
+                 'size': size, 'note': 'size: along its own x, y (the handle runs along +y, head at +y), z'}]
+
+    def dd_success(self):
+        """Arena's DoubleDesk success as its reward computes it (mdp/rewards.py compute_reward, default margin): the
+        hammer's centre of mass inside a goal box and not below the table top by more than 0.30 m."""
+        r = self.rewards
+        com = self.env.scene['object_l'].data.root_com_pos_w
+        inside = r._in_any_goal_region(self.env, com[:, 0], com[:, 1], com[:, 2], goal_boxes_local=r._get_goal_boxes_local(self.env))
+        ground = com[:, 2] < (r._DEFAULT_TABLE_SURFACE_Z-.30)
+        return bool((inside & ~ground)[0].item())
+
     def movable(self):
+        if self.task == 'dd_basket':
+            return self.hammer()
         out = []
         keys = {'pp_box': ['box'], 'sit_sofa': ['carton_obstacle_01', 'carton_obstacle_02'],
                 'vision_navi': [f'obstacle_0{i}_{c}' for i in (1, 2) for c in 'abc']}.get(self.task, [])
@@ -336,11 +470,49 @@ class Hooks:
         cpu = lambda x: x[0].detach().cpu().numpy().copy()
         path = self.run/'loop'/f'capture-{self.captures:03d}.npz'
         now = float(self.env.sim.current_time)
+        extra = self.vision_extras(camera, data, cpu) if os.environ.get('COMMAND_VISION') == '1' else {}
         np.savez_compressed(path, rgb=cpu(data.output['rgb'])[..., :3], K=cpu(data.intrinsic_matrices),
                             camera_position=cpu(data.pos_w), camera_rotation=rotation_wxyz(cpu(data.quat_w_ros)),
-                            time=now, camera_name=name, camera_convention='ros_optical')
+                            time=now, camera_name=name, camera_convention='ros_optical', **extra)
         self.captures += 1
         return {'capture_path': str(path), 'time': now, 'camera_name': name}
+
+    def vision_extras(self, camera, data, cpu):
+        """Experiment 5's "see the positions yourself" cell (``COMMAND_VISION=1``, set by the launcher only for a
+        commander with ``vision``): the depth image and the camera's pose at this instant. The pose the camera itself
+        reports (``pos_w`` / ``quat_w_ros``) stays at the spawn pose while the robot moves (seen in the logs; see also
+        ``pointing_capture.camera_mount``), so the pose here is the measured pose of the body the camera hangs on
+        (``d435_link``, else ``torso_link``) times the camera's fixed offset from that body, read once from the scene
+        description (both prims at the same instant, so the ratio is the mount). Only the robot's own state is used."""
+        robot = self.env.scene['robot']
+        if getattr(self, 'camera_mount', None) is None:
+            import omni.usd
+            from pxr import Usd, UsdGeom
+            stage = omni.usd.get_context().get_stage()
+            body = 'd435_link' if 'd435_link' in self.body_names else 'torso_link'
+            cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+            world = lambda p: np.array(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(p)), dtype=float).T
+            T_body = world(f'/World/envs/env_0/Robot/{body}')
+            T_cam = world(camera.cfg.prim_path.replace('env_.*', 'env_0'))
+            for T in (T_body, T_cam):          # drop any scale
+                T[:3, :3] /= np.linalg.norm(T[:3, :3], axis=0, keepdims=True)
+            rel = np.linalg.inv(T_body) @ T_cam
+            # USD cameras look along -z with +y up; ROS optical: +z forward, +y down, +x right.
+            rel[:3, :3] = rel[:3, :3] @ np.diag([1., -1., -1.])
+            self.camera_mount = {'body': body, 'index': self.body_names.index(body), 'relative': rel}
+            (self.run/'loop'/'camera_mount.json').write_text(json.dumps(
+                {'body': body, 'relative': rel.tolist(), 'camera_prim': camera.cfg.prim_path}, indent=1))
+        m = self.camera_mount
+        state = robot.data.body_state_w[0, m['index'], :7].detach().cpu().numpy().astype(float)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = rotation_wxyz(state[3:7]), state[:3]
+        live = T @ m['relative']
+        out = {'camera_position_live': live[:3, 3], 'camera_rotation_live': live[:3, :3],
+               'camera_pose_body': m['body']}
+        if 'distance_to_image_plane' in data.output:
+            out.update(depth=cpu(data.output['distance_to_image_plane']).squeeze(-1).astype(np.float32),
+                       depth_kind='distance_to_image_plane')
+        return out
 
     # ---- step 4: the box fixed to the hands --------------------------------------------------
     def attach_state(self):
@@ -427,8 +599,17 @@ class Hooks:
             row['box_contact'] = {k: box[k] for k in ('left_n', 'right_n', 'robot_other_n', 'external_n')}
             if self.attach_rule is not None:
                 row['attached'] = self.attached is not None
+        if self.task == 'dd_basket':
+            from arena.hammer_scene import read_contact as read_hammer
+            hammer = read_hammer(env)
+            row['hammer_contact'] = {k: hammer[k] for k in ('left_n', 'right_n', 'robot_other_n', 'external_n')}
+            from arena.hammer_scene import read_bar
+            bar = read_bar(env)
+            if bar is not None:
+                row['bar_contact'] = bar
         if self.count % SUCCESS_EVERY == 0:
-            self.last_success = bool(self.rewards.compute_success_mask(env)[0].item())
+            self.last_success = (self.dd_success() if self.task == 'dd_basket'
+                                 else bool(self.rewards.compute_success_mask(env)[0].item()))
             row['arena_success'] = self.last_success
         self.count += 1
         self.steps.write(json.dumps(row)+'\n')
@@ -439,6 +620,21 @@ class Hooks:
             controller.is_running = False
 
 
+def install_close_amount(provider, amounts):
+    """``COMMAND_CLOSE_AMOUNT``: a closed hand goes ``amounts[side]`` of the way from Arena's open pose to its fist."""
+    apply = provider._apply_hand_binary_targets
+
+    def partial(left_closed, right_closed):
+        apply(left_closed, right_closed)
+        for side, closed in (('left', left_closed), ('right', right_closed)):
+            amount = amounts.get(side)
+            if closed and amount is not None and float(amount) != 1.:
+                opened = np.asarray(provider._get_hand_pose_from_binary(side, False))
+                fist = np.asarray(provider._get_hand_pose_from_binary(side, True))
+                getattr(provider, f'_{side}_hand_target')[:] = opened+float(amount)*(fist-opened)
+    provider._apply_hand_binary_targets = partial
+
+
 def install_command_hooks():
     """Wrap the bridge's provider: objects and captures on requests, one record per step, stop on 'end'."""
     task = os.environ['COMMAND_TASK']
@@ -447,6 +643,9 @@ def install_command_hooks():
 
     def create(env, args):
         provider = inner(env, args)
+        amounts = json.loads(os.environ.get('COMMAND_CLOSE_AMOUNT') or 'null')
+        if amounts:
+            install_close_amount(provider, amounts)
         hooks = Hooks(env, provider, Path(os.environ['ORACLE_RUN']), task)
         client = provider._lerobot_http_client
         post, get_action = client._post_json, provider.get_action

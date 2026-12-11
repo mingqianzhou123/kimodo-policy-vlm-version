@@ -31,6 +31,8 @@ _SONIC_FILES=lambda cache:['--sonic_encoder_path',str(cache/'sim-assets/sonic/mo
 TRACKERS={'sonic':_SONIC_FILES,'heft':_SONIC_FILES}
 TASKS={'pp_box':('Isaac-Move-PickPlace-Box-G129-Dex3-Wholebody','tasks/common_test_config/base_test/pp_box_sonic_test.yaml'),
        'doubledesk':('Isaac-Move-PickPlace-DoubleDesk-G129-Dex3-Wholebody','tasks/common_test_config/base_test/doubledesk_sonic_test.yaml'),
+       # the same Arena task in the command loop (third pilot batch, experiment 6): hammer from one table into the basket
+       'dd_basket':('Isaac-Move-PickPlace-DoubleDesk-G129-Dex3-Wholebody','tasks/common_test_config/base_test/doubledesk_sonic_test.yaml'),
        'sit_sofa':('Isaac-Move-Sit-Sofa-G129-Dex3-Wholebody','tasks/common_test_config/base_test/sit_sofa_sonic_test.yaml'),
        'vision_navi':('Isaac-Move-SmallWarehouse-VisionNavigation-G129-Dex3-Wholebody',
                       'tasks/common_test_config/base_test/vision_navi_sonic_test.yaml')}
@@ -39,6 +41,29 @@ TASKS={'pp_box':('Isaac-Move-PickPlace-Box-G129-Dex3-Wholebody','tasks/common_te
 def sha(p):
     with p.open('rb') as f:
         return hashlib.file_digest(f,'sha256').hexdigest()
+
+
+def command_vision(a):
+    """Experiment 5's "see the positions yourself" cell: a commander whose spec has ``vision`` makes every command-loop
+    capture also keep the depth image and the camera pose computed from the robot's measured body pose
+    (agentic/arena/command_loop.py, ``vision_extras``). Off for every other commander."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0,str(REPO))
+    from kimodo_vla.agent.commander import load_config
+    return bool(load_config(a.command_loop)['commanders'][a.commander].get('vision'))
+
+
+def command_close_amount(a):
+    """Experiment 6 (DoubleDesk): a commander whose spec has ``close_amount`` (e.g. {"right": 0.6}) makes a closed hand
+    go only that fraction of the way to Arena's fist (agentic/arena/command_loop.py, ``install_close_amount``), as the
+    first batch's hammer grasp: Arena's full fist squeezed the handle out (experiment 1b). None for every other one."""
+    if str(REPO) not in sys.path:
+        sys.path.insert(0,str(REPO))
+    from kimodo_vla.agent.commander import load_config
+    amounts=load_config(a.command_loop)['commanders'][a.commander].get('close_amount')
+    if amounts and (set(amounts)-{'left','right'} or not all(0.<float(v)<=1. for v in amounts.values())):
+        raise ValueError(f'close_amount must map left / right to a fraction in (0, 1]: {amounts}')
+    return amounts or None
 
 
 def command_attach(a):
@@ -78,6 +103,9 @@ def parse_args(argv=None):
     p.add_argument('--after-success-steps',type=int,default=0,help='With --command-loop: keep stepping this many control '
         'steps after Arena first reports success (its post-termination recording), so the commander can release the '
         'object and step away; the verdict stays Arena\'s first success, the steps log shows what followed. Default 0')
+    p.add_argument('--done-tail-s',type=float,default=0.,help='With --command-loop (experiment 5): after the commander says '
+        'done, keep the episode going this many seconds with the body held and the commander not asked, then end '
+        '(kimodo_vla/agent/loop.py done_tail_s). Default 0: end at done, as before')
     p.add_argument('--grasp-loop',action='store_true',help='Blocking grasp rounds on the box: latch its pose, wait, '
         'walk, reach, close both hands on measured arrival, lift; retry until success, fall or the step limit')
     p.add_argument('--latch-delay-steps',type=int,default=75,help='Control steps each round waits after latching the box pose')
@@ -98,9 +126,9 @@ def parse_args(argv=None):
         'and run this motion goal carrying the box (kimodo_vla/oracle/carry_policy.py); the episode then runs to --steps')
     p.add_argument('--box-speed',type=float,default=0.,help='With --box-in-region: drive the box back and forth '
         'across the region at this speed (m/s) from the first latch until a hand touches it')
-    p.add_argument('--task',choices=['pp_box','doubledesk','sit_sofa','vision_navi'],default='pp_box',help='Grasp loop task: the two-handed box '
+    p.add_argument('--task',choices=['pp_box','doubledesk','sit_sofa','vision_navi','dd_basket'],default='pp_box',help='Grasp loop task: the two-handed box '
         '(pp_box) or the one-handed hammer on DoubleDesk (experiment 1b; needs --stand-still and a --hammer-* placement); '
-        'command loop: pp_box or sit_sofa')
+        'command loop: pp_box, sit_sofa, vision_navi or dd_basket (DoubleDesk: hammer into the basket)')
     p.add_argument('--hammer-at',type=float,nargs=4,metavar=('DEPTH_M','LATERAL_M','YAW_DEG','EXTRA_M'),
         help='DoubleDesk reach-map cell: grip point this far behind the table edge and to the robot\'s left, handle '
              'turned from the robot\'s left (head towards the robot positive), robot this much further back than the stance rule')
@@ -184,18 +212,19 @@ def parse_args(argv=None):
     a=p.parse_args(argv)
     a.steps=a.steps or (1450 if a.grasp_loop else 3000 if a.command_loop else 400)
     if a.command_loop:
-        if not a.commander or a.task not in ('pp_box','sit_sofa','vision_navi'):
-            raise ValueError('--command-loop needs --commander and --task pp_box, sit_sofa or vision_navi')
+        if not a.commander or a.task not in ('pp_box','sit_sofa','vision_navi','dd_basket'):
+            raise ValueError('--command-loop needs --commander and --task pp_box, sit_sofa, vision_navi or dd_basket')
         if (a.grasp_loop or a.motion_goal or a.settled_goal or a.reference_source!='kimodo' or a.root_support
                 or a.capture_vision or a.visual_markers or a.actuator_audit or a.mode!='hold' or a.box_at or a.box_in_region
                 or a.box_wide or a.stand_still or a.start_at_stance):
             raise ValueError('The command loop runs on its own: no grasp loop, goal file, replay, markers or placement flags')
         if not a.command_loop.is_file():raise FileNotFoundError(a.command_loop)
         if a.after_success_steps<0:raise ValueError('--after-success-steps must be >= 0')
+        if a.done_tail_s<0:raise ValueError('--done-tail-s must be >= 0')
         if a.tracker not in TRACKERS:
             raise SystemExit(f'Tracker {a.tracker!r} is not wired into this launcher yet (wired: {sorted(TRACKERS)})')
         a.dynamics_profile=a.dynamics_profile or 'actuator'   # the aligned actuators of every walking and grasping run
-    elif a.task in ('sit_sofa','vision_navi') or a.commander or a.condition or a.after_success_steps:
+    elif a.task in ('sit_sofa','vision_navi','dd_basket') or a.commander or a.condition or a.after_success_steps or a.done_tail_s:
         raise ValueError('--task sit_sofa, --commander and --condition belong to --command-loop')
     hammer=a.task=='doubledesk'
     placements=[bool(a.box_at),a.box_in_region] if not hammer else [bool(a.hammer_at),a.hammer_in_region]
@@ -338,8 +367,12 @@ def main():
     if heft:env.update(KVLA_TRACKER='heft',KVLA_HEFT_CHECKPOINT=str(heft))
     if a.grasp_loop:env['GRASP_LOOP']='1'
     if a.command_loop:env.update(COMMAND_LOOP='1',COMMAND_TASK=a.task)
+    if a.command_loop and a.task=='dd_basket':env['KVLA_TRACK_OBJECT']='object_l'   # the hammer in execution.jsonl
     attach=command_attach(a) if a.command_loop else None
     if attach:env['COMMAND_ATTACH']=json.dumps(attach)
+    if a.command_loop and command_vision(a):env.update(COMMAND_VISION='1',ENABLE_DEPTH='1')
+    close_amount=command_close_amount(a) if a.command_loop else None
+    if close_amount:env['COMMAND_CLOSE_AMOUNT']=json.dumps(close_amount)
     if a.carry_goal:env['KVLA_GRASP_KEEP_RUNNING']='1'   # success no longer ends the episode
     if hammer:env['GRASP_TASK']='hammer'
     if a.start_at_stance:
@@ -413,6 +446,7 @@ def main():
     if a.command_loop:
         policycmd+=['--command-loop',str(a.command_loop.resolve()),'--commander',a.commander,'--command-task',a.task,
                     '--condition',a.condition,'--tracker',a.tracker]
+        if a.done_tail_s:policycmd+=['--done-tail-s',str(a.done_tail_s)]
     if a.vlm_model:policycmd+=['--vlm-model',str(a.vlm_model.resolve()),'--vlm-python',a.vlm_python,'--vlm-localizer',a.vlm_localizer]
     if fixed:
         policycmd=[sys.executable,'-u',str(ROOT/'scripts/serve_fixed_reference.py'),
@@ -499,6 +533,8 @@ def main():
         commander=a.commander,condition=a.condition,tracker=a.tracker,layout_id=a.seed,episode_seed=episode_seed,repeat_idx=a.repeat_idx,
         max_steps=a.steps,
         vlm_model=str(a.vlm_model) if a.vlm_model else None,attach_box=attach)
+    if a.command_loop and close_amount:record['close_amount']=close_amount
+    if a.command_loop and a.done_tail_s:record['done_tail_s']=a.done_tail_s
     record['arena_sha256']={f:sha(arena/f) for f in (
         'action_provider/action_provider_sonic.py','action_provider/vla_robot_current_local_runtime_v3.py',
         'tasks/common_test_config/base_test/pp_box_sonic_test.yaml')+((TASKS[a.task][1],) if a.task!='pp_box' else ())}

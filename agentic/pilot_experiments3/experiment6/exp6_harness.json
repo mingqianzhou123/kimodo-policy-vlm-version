@@ -1,0 +1,79 @@
+{
+ "_about": "Experiment 6 (third pilot batch): DoubleDesk in the command loop, on the HEFT main line (HITCH planner, --tracker heft). Extends experiment 3's harness (budgets, limits, planner settings and its commanders unchanged); adds the task dd_basket and its scripted commanders. Read by agentic/scripts/serve_oracle.py --command-loop through exp3_run.py --config.",
+ "extends": "../../pilot_experiments2/experiment3/exp3_harness.json",
+ "tasks": {
+  "dd_basket": {
+   "task_text": "Pick up the hammer from the table and put it in the basket on the other table.",
+   "dev_seeds": [93000, 93001, 93002, 93003, 93004, 93005, 93006, 93007, 93008, 93009],
+   "_dev_seeds": "Development layouts (Arena's own seeded reset of hammer and basket, test config doubledesk_sonic_test.yaml, object_reset_seed_source env_seed): the reference is tuned on these only. Checked not to be any official evaluation episode's group seed or episode seed (test_exp6.py).",
+   "check_seeds": [93010, 93011, 93012, 93013, 93014, 93015, 93016, 93017, 93018, 93019],
+   "_check_seeds": "Development layouts not looked at while the reference is tuned: run once each after the rule is fixed, reported apart. Not the official evaluation episodes."
+  }
+ },
+ "commanders": {
+  "look_dd": {
+   "kind": "scripted", "file": "exp6_scripted.py", "name": "LookScript",
+   "planner": {"name": "hitch"},
+   "close_amount": {"right": 0.6},
+   "_about": "Step 1: scene record, one walk, a turn there and back, the right hand closed (0.6 of Arena's fist) and opened. Not a task attempt."
+  },
+  "scripted_dd": {
+   "kind": "scripted", "file": "exp6_scripted.py", "name": "DeskScript",
+   "planner": {"name": "hitch"},
+   "close_amount": {"right": 0.6},
+   "_about": "Step 2: the DoubleDesk reference (exp6_scripted.DeskScript), defaults as in the code. Tuned on dev_seeds only.",
+   "options": {}
+  },
+  "scripted_dd_lift": {
+   "kind": "scripted", "file": "exp6_scripted.py", "name": "DeskScript",
+   "planner": {"name": "hitch"},
+   "close_amount": {"right": 0.6},
+   "_about": "Staged development runs: as scripted_dd, ends after lifting the hammer and holding it 2 s.",
+   "options": {"stop_after": "lift"}
+  },
+  "scripted_dd_s12": {
+   "kind": "scripted", "file": "exp6_scripted.py", "name": "DeskScript",
+   "planner": {"name": "hitch", "walk_swing_height_m": 0.12},
+   "close_amount": {"right": 0.6},
+   "_about": "Higher-step trial (coordinator 2026-12-11), development seeds only: as scripted_dd, HITCH's walk swing apex 12 cm instead of its 4.5 cm (the floor bar between the tables is 8.2 cm high).",
+   "options": {}
+  },
+  "scripted_dd_s16": {
+   "kind": "scripted", "file": "exp6_scripted.py", "name": "DeskScript",
+   "planner": {"name": "hitch", "walk_swing_height_m": 0.16},
+   "close_amount": {"right": 0.6},
+   "_about": "As scripted_dd_s12 with a 16 cm swing apex.",
+   "options": {}
+  },
+  "codex_dd": {
+   "kind": "vlm",
+   "limits": {
+    "_about": "As experiment 5's codex_gpt (experiment 3's gpt entry): a walk stops at 1.9 m, pelvis 0.40-0.79 m, what the kinematic planner carries out.",
+    "walk_max_m": 1.9,
+    "pelvis_height_m": [0.4, 0.79]
+   },
+   "planner": {"name": "hitch"},
+   "close_amount": {"left": 0.6, "right": 0.6},
+   "backend": "codex",
+   "page": "../../pilot_experiments2/experiment3/vlm-config.md",
+   "max_tokens": 400,
+   "api": {"model": "gpt-6.2-astra", "reasoning_effort": "medium", "timeout_s": 300},
+   "_about": "Model in full command on DoubleDesk (coordinator 2026-12-11, for the user): experiment 5's codex_gpt unchanged (gpt-6.2-astra through the official Codex CLI on the user's ChatGPT subscription, reasoning medium, the frozen prompt page c7dfe88, same limits and planner), with the DoubleDesk task text and observation, and both hands closing to 0.6 of Arena's fist as the reference's right hand (a full fist throws the hammer out). Binary from $CODEX_BIN, sign-in from $CODEX_HOME (the experiment's own folder, never /root/.codex)."
+  },
+  "codex_dd_p2": {
+   "kind": "vlm",
+   "limits": {
+    "_about": "As codex_dd.",
+    "walk_max_m": 1.9,
+    "pelvis_height_m": [0.4, 0.79]
+   },
+   "planner": {"name": "hitch"},
+   "close_amount": {"left": 0.6, "right": 0.6},
+   "backend": "codex",
+   "page": "vlm-config-p2.md",
+   "max_tokens": 400,
+   "api": {"model": "gpt-6.2-astra", "reasoning_effort": "medium", "timeout_s": 300},
+   "_about": "Second Codex cell (coordinator 2026-12-11; the user agreed: '搬锤子那一格也加上'): codex_dd item for item except the prompt page, vlm-config-p2.md = the frozen c7dfe88 prompt block with the one sentence written for the box ('To hold an object between two hands, ...') replaced by a neutral one-or-two-hands sentence. Nothing else changed, no grip hints."
+  }
+ }
+}
