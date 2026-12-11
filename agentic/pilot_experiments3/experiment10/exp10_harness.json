@@ -2,7 +2,8 @@
   "_about": "Experiment 3-10 (SIMPLE cross-table carry): what the command loop runs with, read by agentic/scripts/serve_oracle.py --command-loop with --command-task simple_carry --tracker heft. The simulator side is simple_bridge.py. Budgets and limits are experiment 3's (exp3_harness.json); the planner is the kinematic one (HITCH).",
   "tasks": {
     "simple_carry": {
-      "task_text": "Pick up the cracker box from the table in front of you and put it into the basket on the other table behind you."
+      "task_text": "pick up the cracker box from table1,locomotion to table2,and place  on table2.",
+      "_task_text": "SIMPLE's own instruction for this task, verbatim (task.instruction, the same in all four levels of the evaluation data, meta/tasks.jsonl), without its leading space; the official baselines get this text. Until 2026-12-12 our own sentence was here (named the basket, said in front / behind); not used in any run that read it."
     }
   },
   "budgets": {
