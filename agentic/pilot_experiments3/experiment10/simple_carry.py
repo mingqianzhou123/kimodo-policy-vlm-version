@@ -98,8 +98,8 @@ def main():
     if a.demo_dir:
         from simple.cli.render_decoupled_wbc import _load_episode_configs
         conf, fps = _load_episode_configs(a.demo_dir)[a.episode], 50
-        if 'PickBetweenTables' not in json.dumps(conf):
-            raise ValueError(f'demo {a.episode} is not a cross-table episode')
+        if conf.get('uid') != 'g1_wholebody_locomotion_pick_between_tables_teleop':
+            raise ValueError(f"demo {a.episode} is not a cross-table episode ({conf.get('uid')})")
     else:
         conf, fps = sh.load_episode(a.data_dir, a.episode)
     env = gym.make(sh.ENV_ID, sim_mode='mujoco', render_hz=fps, headless=True, sonic_config=cfg)
