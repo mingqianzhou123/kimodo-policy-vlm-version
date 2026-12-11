@@ -374,3 +374,14 @@ def test_option_b_cells_read_by_the_table(tmp_path):
     main = load_config(HERE/'exp7_harness.json')['commanders']
     assert main['squat_at_stance_050']['options']['squat_height_m'] == .50
     assert main['squat_at_stance']['options']['squat_height_m'] == .45
+
+
+def test_stance_tolerance_option_and_t045_entry():
+    """0.555 tier (12-11): the walk to the stance stops within stance_tol_m; default 0.04 as before."""
+    off = low_observation([-1.28, -4.6])   # 3 cm short of the 0.30 m stance (box at x -0.95)
+    assert scripted.SquatAtStance('pp_box', **main2_options()).next(off)['type'] == 'pelvis_height'
+    tight = scripted.SquatAtStance('pp_box', **main2_options(), stance_tol_m=.02).next(low_observation([-1.28, -4.6]))
+    assert tight['type'] == 'walk' and tight['forward_m'] == pytest.approx(.03)
+    from kimodo_vla.agent.commander import load_config
+    o = load_config(HERE/'exp7_harness.json')['commanders']['squat_at_stance_t045']['options']
+    assert (o['squat_height_m'], o['low_stance_m'], o['stance_tol_m']) == (.5, .4, .02)

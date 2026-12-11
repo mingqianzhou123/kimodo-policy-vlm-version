@@ -199,13 +199,14 @@ class LowPickScript(EXP3.TaskScript):
 
     # defaults = step 1's starting point (README, step 1 result): pelvis 0.45, no lean command, box centre 0.30 m ahead
     def __init__(self, task, squat_height_m=.45, lean_deg=0., low_stance_m=.30, low_lift_m=.08, stand_height_m=.76,
-                 posture_order='squat_first', approach_tries=5, **options):
+                 posture_order='squat_first', approach_tries=5, stance_tol_m=.04, **options):
         super().__init__(task, **options)
         if posture_order not in ('squat_first', 'lean_first'):
             raise ValueError(posture_order)
         self.squat_height_m, self.lean_deg = float(squat_height_m), float(lean_deg)
         self.low_stance_m, self.low_lift_m, self.stand_height_m = float(low_stance_m), float(low_lift_m), float(stand_height_m)
         self.posture_order, self.approach_tries = posture_order, int(approach_tries)
+        self.stance_tol_m = float(stance_tol_m)   # walk_to tolerance at the low-pick stance (0.04 = before 12-11 13:20)
 
     def low_waypoints(self, observation):
         box = EXP3.obj(observation, 'box')
@@ -245,7 +246,7 @@ class LowPickScript(EXP3.TaskScript):
             if self.stage == 'start':
                 self.stage, self.tries = 'approach', 0
             goal = [box['position'][0]-self.low_stance_m, box['position'][1]]
-            step = self.face(observation, 0.) or self.walk_to(observation, goal, .04)
+            step = self.face(observation, 0.) or self.walk_to(observation, goal, self.stance_tol_m)
             if step and self.tries < self.approach_tries:
                 self.tries += 1
                 self.queue = [step]
@@ -290,7 +291,7 @@ class SquatAtStance(LowPickScript):
         if self.stage == 'start':
             self.stage, self.tries = 'approach', 0
         goal = [box['position'][0]-self.low_stance_m, box['position'][1]]
-        step = self.face(observation, 0.) or self.walk_to(observation, goal, .04)
+        step = self.face(observation, 0.) or self.walk_to(observation, goal, self.stance_tol_m)
         if step and self.tries < self.approach_tries:
             self.tries += 1
             self.queue = [step]
