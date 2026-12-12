@@ -104,6 +104,20 @@ def read_contact(env):
                         matrix[0, 0].detach().cpu().numpy(), env.scene.grasp_filter_bodies)
 
 
+def read_contact_bodies(env, floor_n=.01):
+    """Record only (pilot batch 3, experiment 9; off unless KVLA_BOX_CONTACT_BODIES=1): the force on the box from each
+    robot body separately, world frame [x, y, z] in newtons, for every body pressing at least ``floor_n``. The sensor's
+    filtered matrix holds normal contact forces, summed over the contact points of one body; the per-hand sums in
+    ``read_contact`` add the bodies of a hand as vectors, so opposite fingers cancel there and not here."""
+    sensor = env.scene.sensors[SENSOR]
+    matrix = sensor.data.force_matrix_w
+    if matrix is None:
+        raise RuntimeError('Box contact sensor has no filtered force matrix')
+    forces = np.nan_to_num(matrix[0, 0].detach().cpu().numpy().astype(float))
+    return {n: [round(float(v), 4) for v in f] for n, f in zip(env.scene.grasp_filter_bodies, forces)
+            if np.linalg.norm(f) >= floor_n}
+
+
 def place_at_stance(env):
     """Diagnostic start: put the robot at the grasp stance before it settles, so that an
     attempt needs no walking. The stance is the one the policy would walk to."""
