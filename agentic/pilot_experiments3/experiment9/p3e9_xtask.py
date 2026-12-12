@@ -697,7 +697,8 @@ def pregrasp_phase(task, data, T, extra, listed):
     rows = {}
     for name, cell in data.items():
         for k, r in cell.items():
-            r['pre'] = pregrasp(task, RUNS/r['run'])
+            if 'pre' not in r:
+                r['pre'] = pregrasp(task, RUNS/r['run'])
     ref_max = max((r['pre']['move_cm'] for r in data['reference'].values() if r['pre']['closed']), default=None)
     lines = [f'# 合手前拨动 {task}', f'本机参考见过的最大平移 {ref_max:.2f} cm' if ref_max is not None else '本机参考没有合手']
     if T is None:
@@ -785,7 +786,9 @@ def main():
     elif a.phase == 'pregrasp':
         data = json.loads(a.load.read_text())
         res = pregrasp_phase(a.task, data, a.T, json.loads(a.extra), set(a.listed))
-        if a.out and res is not None:
+        if a.out and res is None:   # first pass: keep the per-episode values so the second pass only applies the line
+            a.out.write_text(json.dumps(data, default=float))
+        elif a.out:
             a.out.write_text(json.dumps({'results': res, 'rows': {n: {k: {'run': r['run'], 'success': r['success'],
                                          'contact': r['r1']['contact'], 'pre': r['pre']} for k, r in c.items()}
                                          for n, c in data.items()}}, indent=1, default=float))
