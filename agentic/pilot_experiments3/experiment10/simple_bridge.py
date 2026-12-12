@@ -241,9 +241,12 @@ def main():
         # MuJoCo cameras look along -z with y up; ROS optical: z forward, y down
         rotation = d.cam_xmat[camera_id].reshape(3, 3) @ np.diag([1., -1., -1.])
         path = run/'loop'/f'capture-{len(captures):03d}.npz'
-        np.savez_compressed(path, rgb=rgb, depth=depth, K=K, camera_position=d.cam_xpos[camera_id].copy(),
-                            camera_rotation=rotation, time=now, camera_name=a.camera, camera_convention='ros_optical',
-                            renderer='mujoco')
+        position = d.cam_xpos[camera_id].copy()
+        # *_live: the names experiment 5's vision commander reads (there the camera's own reported pose stayed at
+        # spawn); here the simulator's camera pose at this instant, the same values
+        np.savez_compressed(path, rgb=rgb, depth=depth, K=K, camera_position=position, camera_rotation=rotation,
+                            camera_position_live=position, camera_rotation_live=rotation, time=now, camera_name=a.camera,
+                            camera_convention='ros_optical', renderer='mujoco')
         captures.append(str(path))
         return {'capture_path': str(path), 'time': now, 'camera_name': a.camera}
 

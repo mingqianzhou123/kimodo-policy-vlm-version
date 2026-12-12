@@ -19,10 +19,22 @@
     "walk_min_m": 0.02,
     "turn_max_deg": 180,
     "turn_min_deg": 2,
-    "pelvis_height_m": [0.4, 0.8],
-    "behind_feet_m": [0.0, 0.3],
-    "torso_pitch_deg": [0, 45],
-    "hand_duration_s": [0.5, 4.0],
+    "pelvis_height_m": [
+      0.4,
+      0.8
+    ],
+    "behind_feet_m": [
+      0.0,
+      0.3
+    ],
+    "torso_pitch_deg": [
+      0,
+      45
+    ],
+    "hand_duration_s": [
+      0.5,
+      4.0
+    ],
     "hand_default_duration_s": 1.5,
     "workspace_radius_m": 1.2,
     "min_palm_finger_angle_deg": 45
@@ -42,7 +54,9 @@
       "kind": "scripted",
       "file": "exp10_scripted.py",
       "name": "CarryScript",
-      "planner": {"move_corrections": 0},
+      "planner": {
+        "move_corrections": 0
+      },
       "_about": "simple_carry.py's fixed carry (40/40 by direct HITCH requests) as commands, from the ground-truth objects: the bridge check. No correction walks, as the direct script."
     },
     "scripted_carry_corrections": {
@@ -50,6 +64,50 @@
       "file": "exp10_scripted.py",
       "name": "CarryScript",
       "_about": "As scripted_carry, with the planner's correction walks (move_corrections 2, the loop's default)."
+    },
+    "codex_gpt": {
+      "kind": "vlm",
+      "limits": {
+        "_about": "Narrower than the shared limits, to what the kinematic planner carries out (2026-11-28): HITCH refused a 2.0 m straight walk (its per-request walking range is 2.0 m of footstep path, wbc/skills/walking/trajectory.py MAX_PATH_M; v1heft, three layouts), so a walk stops at 1.9 m; HITCH's pelvis height goes up to 0.79 m. The scripted commanders keep the shared limits.",
+        "walk_max_m": 1.9,
+        "pelvis_height_m": [
+          0.4,
+          0.79
+        ]
+      },
+      "planner": {
+        "name": "hitch"
+      },
+      "backend": "codex",
+      "page": "../../pilot_experiments2/experiment3/vlm-config.md",
+      "max_tokens": 400,
+      "api": {
+        "model": "gpt-6.2-astra",
+        "reasoning_effort": "medium",
+        "timeout_s": 300
+      },
+      "_about": "gpt-6.2-astra through the official Codex CLI signed in with the user's ChatGPT subscription (not the paid API; user 2026-12-09). Same prompt page (frozen c7dfe88), limits and planner as experiment 3's gpt entry; Codex adds its own instructions (about 25k input tokens per call), so this is not the bare model. Reasoning effort fixed at medium. Binary from $CODEX_BIN, sign-in from $CODEX_HOME. Copied unchanged from experiment5/exp5_harness.json (page path adjusted to this folder)."
+    },
+    "vision_codex_simple": {
+      "kind": "ladder",
+      "file": "exp10_codex.py",
+      "arm": "vision",
+      "vlm": "codex_gpt",
+      "planner": {
+        "name": "hitch"
+      },
+      "_about": "The model cell (README '第 4 步的准备'): experiment 5's vision cell on SIMPLE - gpt-6.2-astra through Codex CLI (codex_gpt), no object poses, head camera image + camera pose + intrinsics, depth through measure requests; the prompt is codex-prompt.txt; task line = SIMPLE's instruction verbatim, nothing added. The bridge runs with --truth log."
+    },
+    "vision_check_simple": {
+      "kind": "ladder",
+      "file": "exp10_codex.py",
+      "arm": "vision_check",
+      "vlm": "codex_gpt",
+      "reference": "scripted_carry",
+      "planner": {
+        "name": "hitch"
+      },
+      "_about": "Development check of the model cell, no model called: the fixed script drives (bridge --truth commander); at every capture the box's and the basket's true points are projected with the capture's camera pose and measured there, and the prompt the model would get is scanned for object-truth numbers (loop/vision_check.jsonl)."
     }
   }
 }
