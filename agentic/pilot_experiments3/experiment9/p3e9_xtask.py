@@ -810,7 +810,7 @@ def main():
         for k, r in ref.items():
             cs = r['r1'].get('cs') or {}
             print(f"REF {k} ok={int(r['success'])} t_c={fmt(cs.get('t_c'), 2)} hands={''.join(h[0] for h in cs.get('hands', []))} "
-                  f"pelvis={fmt(100*cs['pelvis_m'] if cs.get('measured') else None)} torso={fmt(cs.get('torso_deg'))} "
+                  f"pelvis={fmt(100*cs['pelvis_m'] if cs.get('pelvis_m') is not None else None)} torso={fmt(cs.get('torso_deg'))} "
                   f"root={[round(100*x, 1) for x in cs.get('root_local') or []]} "
                   f"wrists={ {s: [round(100*x, 1) for x in w['local']] for s, w in (cs.get('wrist') or {}).items()} } "
                   f"lift={fmt((r['r1'].get('lift') or {}).get('height_cm'))}")
