@@ -40,6 +40,11 @@ Capture (``vision``): MuJoCo's own render of SIMPLE's head camera (``head_stereo
 depth, ``--capture-size`` pixels, with the intrinsics and the camera pose (ROS optical convention, as Arena's
 captures). Isaac-rendered images are not used here.
 
+Other SIMPLE tasks (``--env-id``, 2026-12-12): the three pick tasks (``G1WholebodyXMovePickTeleop-v0``, ...) run through
+the same loop; there is no basket, so ``scene_truth`` has only the cracker box. Their official limit is the task's
+``max_episode_steps`` (800) and the success rule the task's own (box lifted by ``success_criteria`` x 0.1 m); the
+summary also reports when the box first rose 5 cm above where it started (the paper's wording, ``lift_5cm_step``).
+
 Writes in ``--run``: ``bridge-steps.jsonl`` (one row per control step), ``bridge-summary.json``; the loop's own log is
 in ``<run>/loop/`` (written by the server).
 """
@@ -135,7 +140,8 @@ def main():
     p.add_argument('--run', type=Path, required=True, help='the run folder (the same as the server\'s --run)')
     p.add_argument('--port', type=int, required=True)
     p.add_argument('--seed', type=int, default=None, help='sent with /reset (the loop records it)')
-    p.add_argument('--max-steps', type=int, default=OFFICIAL_STEPS)
+    p.add_argument('--env-id', default=sh.ENV_ID, help='the SIMPLE environment (default: the cross-table carry)')
+    p.add_argument('--max-steps', type=int, default=None, help="default: the task's official limit (1200 for the carry)")
     p.add_argument('--truth', choices=['commander', 'log'], default='commander')
     p.add_argument('--camera', default='head_stereo_left')
     p.add_argument('--capture-size', type=int, nargs=2, default=[640, 480], metavar=('W', 'H'))
@@ -153,14 +159,18 @@ def main():
     if a.demo_dir:
         from simple.cli.render_decoupled_wbc import _load_episode_configs
         conf = _load_episode_configs(a.demo_dir)[a.episode]
-        if conf.get('uid') != 'g1_wholebody_locomotion_pick_between_tables_teleop':
-            raise ValueError(f"demo {a.episode} is not a cross-table episode ({conf.get('uid')})")
+        task_uid = gym.spec(a.env_id).kwargs['task']
+        if conf.get('uid') != task_uid:
+            raise ValueError(f"demo {a.episode} is not a {task_uid} episode ({conf.get('uid')})")
         fps = sh.RATE
     else:
         conf, fps = sh.load_episode(a.data_dir, a.episode)
-    env = gym.make(sh.ENV_ID, sim_mode='mujoco', render_hz=fps, headless=True, sonic_config=cfg)
+    env = gym.make(a.env_id, sim_mode='mujoco', render_hz=fps, headless=True, sonic_config=cfg)
     raw = env.unwrapped
     raw.reset(options={'state_dict': conf})
+    official_steps = OFFICIAL_STEPS if a.env_id == sh.ENV_ID else int(raw.task.metadata['max_episode_steps'])
+    if a.max_steps is None:
+        a.max_steps = official_steps
     robot = raw.task.robot
     m, d = raw.mujoco.mjModel, raw.mujoco.mjData
     body_names = [m.joint(int(i)).name for i in robot.body_joint_index]
@@ -186,7 +196,8 @@ def main():
         grips[side] = np.clip([sign*CLOSED[n.replace('left_', 'right_')] for n in names], lo, hi)
     wrist_ids = [m.body(f'{s}_wrist_yaw_link').id for s in SIDES]
     foot_ids = [m.body(f'{s}_ankle_roll_link').id for s in SIDES]
-    box_id, basket_id = m.body('cracker_box').id, m.body('brasket').id
+    box_id = m.body('cracker_box').id
+    basket_id = m.body('brasket').id if a.env_id == sh.ENV_ID else None
     hand_bodies = {i for i in range(m.nbody) if 'hand' in m.body(i).name}
     camera_id = m.camera(a.camera).id
     mujoco.mj_forward(m, d)
@@ -210,7 +221,7 @@ def main():
                 'quat_wxyz': d.xquat[body].tolist(), 'min': lo_.tolist(), 'max': hi_.tolist()}
 
     def objects():
-        return [obj('cracker_box', box_id), obj('basket', basket_id)]
+        return [obj('cracker_box', box_id)]+([obj('basket', basket_id)] if basket_id is not None else [])
 
     def hand_contacts():
         names = []
@@ -258,7 +269,8 @@ def main():
     pending = []
     newest = None                       # (root pos, root quat, joints in G1 order): the reference last decoded
     hands = np.zeros(2)
-    state = {'steps': 0, 'success_step': None, 'min_z': 9., 'max_tilt': 0., 'fall_step': None, 'loop_end_step': None,
+    box_z0 = float(d.xpos[box_id][2])
+    state = {'steps': 0, 'success_step': None, 'lift_5cm_step': None, 'max_lift': 0., 'min_z': 9., 'max_tilt': 0., 'fall_step': None, 'loop_end_step': None,
              'capture_next': False}
     timing, waits = [], []
     t0 = d.time
@@ -317,6 +329,10 @@ def main():
         state['max_tilt'] = max(state['max_tilt'], tilt)
         if state['fall_step'] is None and (d.qpos[2] < FALL_M or tilt > FALL_TILT_DEG):
             state['fall_step'] = state['steps']
+        lift = float(d.xpos[box_id][2])-box_z0
+        state['max_lift'] = max(state['max_lift'], lift)
+        if lift >= 0.05 and state['lift_5cm_step'] is None:
+            state['lift_5cm_step'] = state['steps']
         if terminated and state['success_step'] is None:
             state['success_step'] = state['steps']
         r = ref.cursor
@@ -332,7 +348,10 @@ def main():
     loop_summary = run/'loop'/'summary.json'
     commands = run/'loop'/'commands.jsonl'
     success = state['success_step']
-    out = {'env_id': sh.ENV_ID, 'episode': a.episode, 'data_dir': a.data_dir, 'demo_dir': a.demo_dir,
+    out = {'env_id': a.env_id, 'official_max_steps': official_steps,
+           'success_by_official_max': success is not None and success <= official_steps,
+           'lift_5cm_step': state['lift_5cm_step'], 'max_box_lift_m': state['max_lift'],
+           'lift_5cm_by_official_max': state['lift_5cm_step'] is not None and state['lift_5cm_step'] <= official_steps, 'episode': a.episode, 'data_dir': a.data_dir, 'demo_dir': a.demo_dir,
            'args': {k: (str(v) if isinstance(v, Path) else v) for k, v in vars(a).items()},
            'steps': state['steps'], 'sim_time_s': state['steps']/sh.RATE, 'sim_clock_s': float(d.time-t0),
            'official_success': success is not None, 'success_step': success,

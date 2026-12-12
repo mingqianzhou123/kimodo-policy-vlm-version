@@ -4,6 +4,10 @@
     "simple_carry": {
       "task_text": "pick up the cracker box from table1,locomotion to table2,and place  on table2.",
       "_task_text": "SIMPLE's own instruction for this task, verbatim (task.instruction, the same in all four levels of the evaluation data, meta/tasks.jsonl), without its leading space; the official baselines get this text. Until 2026-12-12 our own sentence was here (named the basket, said in front / behind); not used in any run that read it."
+    },
+    "simple_xmove_pick": {
+      "task_text": "move forward to pick up the cracker box",
+      "_task_text": "SIMPLE's own instruction for G1WholebodyXMovePickTeleop-v0, verbatim (all 40 evaluation episodes, meta/tasks.jsonl)."
     }
   },
   "budgets": {
@@ -123,6 +127,12 @@
       "file": "exp10_scripted.py",
       "name": "FactProbe",
       "_about": "Check only (no model): the prompt's robot facts on SIMPLE - sideways walk with both hands open, 90 degree turn, walk with the right hand closed, then pelvis_height 0.40, 0.45, 0.79 (the prompt's range; the bridge must not stop the episode)."
+    },
+    "scripted_pick": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "PickScript",
+      "_about": "The pick tasks (2026-12-12): ground truth of the box, walk to the carry start relative to the box, then the carry script's reach, close and lift. The planner section as the model cell (correction walks on)."
     }
   }
 }

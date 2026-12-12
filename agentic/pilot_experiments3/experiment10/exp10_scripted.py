@@ -121,6 +121,48 @@ class CarryScript:
         raise AssertionError(name)
 
 
+class PickScript(CarryScript):
+    """The pick tasks (2026-12-12): walk the pelvis to where it stood relative to the box in the carry episodes, then
+    ``CarryScript``'s pre-reach (left hand aside), reach, close and lift, then ``done`` (the loop holds the last
+    reference; the episode ends on the official success or the step limit). No model: ground truth of the box only.
+
+    ``approach``: the pelvis goal behind the box (metres along the heading) and the box's offset to the pelvis's left;
+    the carry's start (pelvis x -0.705 m, box centre x about -0.315 m, y 0.02 m to the right) gives (0.39, -0.02)."""
+
+    TASKS = ('simple_xmove_pick', 'simple_bend_pick', 'simple_xmove_bend_pick')
+
+    def __init__(self, task='simple_xmove_pick', approach=(0.39, -0.02), walk_min_m=0.05, pelvis_m=None, **kw):
+        if task not in self.TASKS:
+            raise ValueError(task)
+        self.approach, self.walk_min_m, self.pelvis_m = np.asarray(approach, float), walk_min_m, pelvis_m
+        super().__init__(task='simple_carry', **kw)
+        self.task = task
+
+    def plan(self):
+        return ['walk', 'pelvis', 'pre_reach', 'reach', 'close', 'lift']
+
+    def next(self, observation):
+        while self.index < len(self.steps) and self.steps[self.index] in ('walk', 'pelvis'):
+            name = self.steps[self.index]
+            self.index += 1
+            robot = observation['robot']
+            if name == 'pelvis' and self.pelvis_m is not None:
+                return {'type': 'pelvis_height', 'height_m': self.pelvis_m}
+            if name == 'walk':
+                box = {o['name']: o for o in observation['objects']}['cracker_box']
+                pelvis = np.asarray(robot['pelvis'], float)
+                heading = np.radians(robot['heading_deg'])
+                c, s = np.cos(heading), np.sin(heading)
+                d = np.asarray(box['position'], float)[:2]-pelvis[:2]
+                forward, left = c*d[0]+s*d[1]-self.approach[0], -s*d[0]+c*d[1]-self.approach[1]
+                if np.hypot(forward, left) >= self.walk_min_m:
+                    return {'type': 'walk', 'forward_m': round(float(forward), 4), 'left_m': round(float(left), 4)}
+        if self.index >= len(self.steps):
+            return None
+        observation = {**observation, 'objects': [o for o in observation['objects']]+[{'name': 'basket'}]}
+        return super().next(observation)
+
+
 class FactProbe:
     """Check of the bridge and of the prompt's robot facts (not a task): a sideways walk with both hands open (do the
     hands go to the sides first?), a 90 degree turn, the right hand closed and a walk (are the arms held as they
