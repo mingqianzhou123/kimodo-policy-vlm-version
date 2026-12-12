@@ -141,6 +141,9 @@ def main():
     p.add_argument('--data-dir', help='SIMPLE-eval/<task>/dr-level-N (an official evaluation episode)')
     p.add_argument('--demo-dir', help="instead: the official demos' dataset (--episode = a demo's episode index)")
     p.add_argument('--episode', type=int, default=0)
+    p.add_argument('--random-layout', type=int, default=None, metavar='SEED',
+                   help="instead: a layout the task's own randomizer draws with this seed (development scenes for a "
+                        'task with no demos)')
     p.add_argument('--run', type=Path, required=True, help='the run folder (the same as the server\'s --run)')
     p.add_argument('--port', type=int, required=True)
     p.add_argument('--seed', type=int, default=None, help='sent with /reset (the loop records it)')
@@ -159,6 +162,9 @@ def main():
     import mujoco
     import simple.envs  # noqa: F401
     from simple.core.action import ActionCmd
+    import restored_tasks
+    if a.env_id == restored_tasks.ENV_ID:
+        print('restored task', restored_tasks.ENV_ID, 'sha256', restored_tasks.register(), flush=True)
 
     if a.isaac:
         # Kit renders on the Vulkan device it picks, whatever CUDA_VISIBLE_DEVICES says: pin the physical card
@@ -178,12 +184,17 @@ def main():
         if conf.get('uid') != task_uid:
             raise ValueError(f"demo {a.episode} is not a {task_uid} episode ({conf.get('uid')})")
         fps = sh.RATE
+    elif a.random_layout is not None:
+        conf, fps = None, sh.RATE
     else:
         conf, fps = sh.load_episode(a.data_dir, a.episode)
     env = gym.make(a.env_id, sim_mode='mujoco_isaac' if a.isaac else 'mujoco', render_hz=fps, headless=True,
                    sonic_config=cfg)
     raw = env.unwrapped
-    raw.reset(options={'state_dict': conf})
+    if conf is None:
+        raw.reset(seed=a.random_layout)
+    else:
+        raw.reset(options={'state_dict': conf})
     if a.isaac:
         raw.render_isaac = False                # step MuJoCo only; Isaac syncs and renders at a capture
     official_steps = OFFICIAL_STEPS if a.env_id == sh.ENV_ID else int(raw.task.metadata['max_episode_steps'])

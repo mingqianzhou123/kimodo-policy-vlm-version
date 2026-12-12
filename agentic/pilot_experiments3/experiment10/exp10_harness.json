@@ -12,6 +12,10 @@
     "simple_bend_pick": {
       "task_text": "bend the robot and pick up the cracker box",
       "_task_text": "SIMPLE's own instruction for G1WholebodyBendPickTeleop-v0, verbatim (all 40 evaluation episodes, meta/tasks.jsonl)."
+    },
+    "simple_xmove_bend_pick": {
+      "task_text": "xmove to the table and bend to pick up the cracker box",
+      "_task_text": "SIMPLE's own instruction for G1WholebodyXMoveBendPickTeleop-v0 (deleted from the official code in eef474f; restored_tasks.py), verbatim (all 30 episodes of the old evaluation set, meta/episodes.jsonl)."
     }
   },
   "budgets": {
