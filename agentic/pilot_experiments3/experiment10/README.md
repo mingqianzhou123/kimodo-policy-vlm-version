@@ -843,6 +843,23 @@ Codex 只回文字，深度图不直接给它看，照实验 5 的测距：
 - 成功判定按代码的门槛：BendPickTeleop 抬高 8 cm，XMovePick 9 cm；“抬高超过 5 cm”另列一栏。最大步数 800 是主读法，放宽一倍（1600）另列。
 - ATLAS 没写清它用的是哪个版本、哪个门槛，这里照实写，不替它猜。
 
+### BendPickTeleop 模型那一格的设计：和 XMovePick 那一格逐项相同
+
+只换四项，按总控 E 条，不用等回话，排在 XMovePick 那一格后面跑：
+- 任务名 `simple_bend_pick`；
+- 任务句是官方原文 “bend the robot and pick up the cracker box”；
+- 步数上限：800 是主读法，桥跑到 1600，另列一栏；
+- 成功门槛：抬高 8 cm，“超过 5 cm”另列一栏。
+
+其余照 XMovePick 那一格的设计（a37292c）：
+- Codex gpt-6.2-astra medium，订阅登录；
+- 提示词页用改了图像尺寸之后的那一版；
+- 不给物体真值，零练习，限值 40 条指令 / 60 次调用 / 30 次测距；
+- 官方 40 个评测回合；
+- 开跑前在示教场景上冒烟 1 个回合；
+- Isaac 彩色 640×360，卡 2 一次 4 个。
+- 预计调用量：600–1200 次，和 XMovePick 的估计一样。
+
 ### XMoveBendPick：查了两件事，做（12-12 14:47–15:05）
 
 **被删的原因**：任务文件在 SIMPLE eef474f（2026-08-30）被删。提交说明只有一句 “release support for sonic wholebody”，**没写删它的原因**。同一次提交还删了 16 个别的任务文件（各种 MP 任务、sim-to-real、teleop efficiency 等）和几篇教程。
