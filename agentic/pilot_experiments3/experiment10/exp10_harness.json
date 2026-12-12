@@ -108,6 +108,21 @@
         "name": "hitch"
       },
       "_about": "Development check of the model cell, no model called: the fixed script drives (bridge --truth commander); at every capture the box's and the basket's true points are projected with the capture's camera pose and measured there, and the prompt the model would get is scanned for object-truth numbers (loop/vision_check.jsonl)."
+    },
+    "scripted_carry_slower": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "CarryScript",
+      "planner": {
+        "slower_when_carrying": true
+      },
+      "_about": "Check only: scripted_carry_corrections with HITCH's slower timing while carrying (the kinematic planner's default and experiments 3-5's setting, which this configuration's planner section turns off)."
+    },
+    "pelvis_probe": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "PelvisProbe",
+      "_about": "Check only: pelvis_height 0.40, 0.45, 0.79 in turn (the prompt's range), to see the lowest pelvis the bridge records."
     }
   }
 }

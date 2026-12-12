@@ -25,8 +25,10 @@ step as Arena's provider + ``arena/oracle_bridge.py`` + ``arena/heft_bridge.py``
   hands     a hand bit >= 0.5 closes that Dex3 hand to the grip of ``simple_carry.CLOSED`` (the official demos'
             commanded grip); the left hand's grip is the right one mirrored (every sign flipped, as the joint ranges
             are; untested so far). Below 0.5 the hand opens (all 0).
-  stop      the environment's own success check (``terminated``), a fall (pelvis below 0.4 m), or ``--max-steps``
-            control steps. The official limit is 1200 (24 s); with a larger ``--max-steps`` the summary reports both
+  stop      the environment's own success check (``terminated``) or ``--max-steps`` control steps. A fall (pelvis
+            below 0.4 m or the pelvis tilted more than 60 degrees, as Arena's command loop records it) is recorded with
+            its first step, not a stop: the official evaluation has no such rule, and the prompt allows a pelvis height
+            of 0.40 m (until 2026-12-12 a pelvis below 0.4 m stopped the episode). The official limit is 1200 (24 s); with a larger ``--max-steps`` the summary reports both
             readings (success by 1200 and by the larger limit). After the loop ends (``done`` or a budget) the
             reference is held and the episode runs on until one of these.
 
@@ -60,7 +62,7 @@ from kimodo_vla.core.types import G1_JOINT_NAMES  # noqa: E402
 
 LAG = 8
 SIDES = ('left', 'right')
-FALL_M = 0.4
+FALL_M, FALL_TILT_DEG = 0.4, 60.
 OFFICIAL_STEPS = 1200
 
 
@@ -256,7 +258,8 @@ def main():
     pending = []
     newest = None                       # (root pos, root quat, joints in G1 order): the reference last decoded
     hands = np.zeros(2)
-    state = {'steps': 0, 'success_step': None, 'min_z': 9., 'loop_end_step': None, 'capture_next': False}
+    state = {'steps': 0, 'success_step': None, 'min_z': 9., 'max_tilt': 0., 'fall_step': None, 'loop_end_step': None,
+             'capture_next': False}
     timing, waits = [], []
     t0 = d.time
     steps_log = (run/'bridge-steps.jsonl').open('w')
@@ -310,6 +313,10 @@ def main():
         timing.append(time.perf_counter()-begin)
         state['steps'] += 1
         state['min_z'] = min(state['min_z'], float(d.qpos[2]))
+        tilt = float(np.degrees(np.arccos(np.clip(quat_to_matrix(d.qpos[3:7])[2, 2], -1, 1))))
+        state['max_tilt'] = max(state['max_tilt'], tilt)
+        if state['fall_step'] is None and (d.qpos[2] < FALL_M or tilt > FALL_TILT_DEG):
+            state['fall_step'] = state['steps']
         if terminated and state['success_step'] is None:
             state['success_step'] = state['steps']
         r = ref.cursor
@@ -319,7 +326,7 @@ def main():
             'box': d.xpos[box_id].round(4).tolist(), 'box_quat': d.xquat[box_id].round(4).tolist(),
             'wrists': d.xpos[wrist_ids].round(4).tolist(), 'hand_box_contacts': hand_contacts(),
             'reward': round(float(reward), 4), 'success': bool(terminated)})+'\n')
-        if state['success_step'] is not None or state['min_z'] < FALL_M or state['steps'] >= a.max_steps:
+        if state['success_step'] is not None or state['steps'] >= a.max_steps:
             break
     steps_log.close()
     loop_summary = run/'loop'/'summary.json'
@@ -331,7 +338,8 @@ def main():
            'official_success': success is not None, 'success_step': success,
            'success_by_1200': success is not None and success <= OFFICIAL_STEPS,
            f'success_by_{a.max_steps}': success is not None and success <= a.max_steps,
-           'max_steps': a.max_steps, 'fell': state['min_z'] < FALL_M, 'min_pelvis_z_m': state['min_z'],
+           'max_steps': a.max_steps, 'fell': state['fall_step'] is not None, 'fall_step': state['fall_step'],
+           'min_pelvis_z_m': state['min_z'], 'max_tilt_deg': state['max_tilt'],
            'loop_end_step': state['loop_end_step'],
            'loop_summary': json.loads(loop_summary.read_text()) if loop_summary.exists() else None,
            'commands_started': sum(1 for line in commands.open() if '"kind": "start"' in line) if commands.exists() else None,

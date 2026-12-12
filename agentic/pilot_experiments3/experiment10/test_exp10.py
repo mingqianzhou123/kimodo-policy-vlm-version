@@ -14,9 +14,16 @@ sys.path.insert(0, str(HERE.parents[1]/'pilot_experiments2'/'experiment5'))
 def test_prompt_file_matches_the_template():
     from exp5_vision import vision_template
     from kimodo_vla.agent.commander import load_prompt
+    sys.path.insert(0, str(HERE))
+    from exp10_codex import NEUTRAL, TWO_HANDS, neutral
     text = (HERE/'codex-prompt.txt').read_text()
     body = text[text.index('\n\n')+2:]
-    assert body == vision_template(load_prompt(HERE.parents[1]/'pilot_experiments2'/'experiment3'/'vlm-config.md'))
+    frozen = load_prompt(HERE.parents[1]/'pilot_experiments2'/'experiment3'/'vlm-config.md')
+    assert body == vision_template(neutral(frozen))
+    # = experiment 5's vision template with only that sentence replaced
+    e5 = (HERE.parents[1]/'pilot_experiments2'/'experiment5'/'vision-prompt.txt').read_text()
+    e5 = e5[e5.index('\n\n')+2:]
+    assert e5.strip() == vision_template(frozen).strip() and body.strip() == e5.strip().replace(TWO_HANDS, NEUTRAL)
 
 
 def test_task_line_is_simple_verbatim():

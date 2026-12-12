@@ -1,8 +1,9 @@
 """Experiment 3-10, the model cell on SIMPLE: Codex (gpt-6.2-astra, medium) sees for itself, zero practice.
 
 The commander is experiment 5's "see the positions yourself" cell, unchanged (``experiment5/exp5_vision.py``
-``VisionCommander``): the frozen experiment-3 prompt (c7dfe88, ``experiment3/vlm-config.md``) changed only by
-``vision_template`` (camera section, the measure request, the box note, the observation heading), no object poses,
+``VisionCommander``): the frozen experiment-3 prompt (c7dfe88, ``experiment3/vlm-config.md``) with one sentence
+replaced (``neutral``: the two-hands grip sentence -> experiment 3-6's neutral one; the task here is one-handed),
+then changed only by ``vision_template`` (camera section, the measure request, the box note, the observation heading), no object poses,
 the head camera image with the camera's pose and intrinsics, depth through the model's measure requests (30 per
 episode, at most 3 in a row, 8 pixels each). What differs on SIMPLE:
 
@@ -34,11 +35,29 @@ from exp5_vision import (HEIGHT, WIDTH, VisionCommander, camera_block, camera_of
 from kimodo_vla.agent.commander import fill, load_prompt  # noqa: E402
 
 PROMPT_FILE = HERE/'codex-prompt.txt'
+# The one intended change to the frozen prompt (coordinator 2026-12-12): the two-hands sentence was written for the
+# box; SIMPLE's official demos carry the cracker box in the right hand alone. Replaced by experiment 3-6's neutral
+# sentence, word for word (experiment6/vlm-config-p2.md, whose prompt block is the frozen one with this sentence
+# replaced: sha256 P2_SHA256).
+TWO_HANDS = 'To hold an object between two hands, put the palms against opposite faces of it and close both hands.'
+NEUTRAL = 'An object can be held with one hand or with both hands, by closing the hand or hands on it.'
+P2_SHA256 = '9553c467168e1a3838b8ffb4042deeeb8fc5cfa00d56085d3917b60618f765c8'
+
+
+def neutral(frozen):
+    """The frozen prompt block with the two-hands sentence replaced; checked equal to 3-6's p2 block by its sha256."""
+    import hashlib
+    if frozen.count(TWO_HANDS) != 1:
+        raise ValueError('the frozen prompt changed: the two-hands sentence not found once')
+    out = frozen.replace(TWO_HANDS, NEUTRAL)
+    if hashlib.sha256(out.encode()).hexdigest() != P2_SHA256:
+        raise ValueError('the neutral prompt differs from experiment 3-6\'s p2 block')
+    return out
 
 
 def frozen_prompt(config):
     spec = config['commanders']['codex_gpt']
-    return load_prompt(Path(spec['_dir'])/spec['page'])
+    return neutral(load_prompt(Path(spec['_dir'])/spec['page']))
 
 
 def obj(observation, name):
@@ -98,7 +117,7 @@ def make_commander(spec, config, make, task):
         raise ValueError('built for SIMPLE simple_carry only')
     commanders = config['commanders']
     vspec = commanders[spec['vlm']]
-    frozen = load_prompt(Path(vspec['_dir'])/vspec['page'])
+    frozen = neutral(load_prompt(Path(vspec['_dir'])/vspec['page']))
     limits = {**config.get('limits', {}), **vspec.get('limits', {})}
     if spec['arm'] == 'vision_check':
         return VisionCheckSimple(limits, frozen, make(commanders[spec['reference']]))

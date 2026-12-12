@@ -119,3 +119,15 @@ class CarryScript:
             return {'type': 'hand_pose', 'hands': {'right': self.hand('right', goal, wrist_rotation)},
                     'duration_s': self.retract_s}
         raise AssertionError(name)
+
+
+class PelvisProbe:
+    """Check of the bridge (not a task): the lowest pelvis height the prompt allows, held, then up again, then done."""
+
+    def __init__(self, task='simple_carry', heights=(0.40, 0.45, 0.79)):
+        self.heights = list(heights)
+
+    def next(self, observation):
+        if not self.heights:
+            return None
+        return {'type': 'pelvis_height', 'height_m': self.heights.pop(0)}
