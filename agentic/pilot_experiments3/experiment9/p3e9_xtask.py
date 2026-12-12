@@ -661,9 +661,97 @@ def range_phase(task, data, extra):
     return lines, results
 
 
+# ---- pre-grasp disturbance (README, 0a7df35) ------------------------------------------------------
+KIND = {'hand_pose': '伸手', 'walk': '走路', 'turn': '走路', 'pelvis_height': '下蹲', 'torso_pitch': '下蹲'}
+TURN_LINE_DEG = 45.
+
+
+def quat_angle(a, b):
+    d = abs(float(np.dot(np.asarray(a, float), np.asarray(b, float))))
+    return math.degrees(2*math.acos(min(1., d)))
+
+
+def pregrasp(task, run):
+    from kimodo_vla.agent.episode_log import load_episode
+    episode = load_episode(run)
+    steps, cmds = episode['steps'], [c for c in episode['commands'] if executed(c)]
+    name = 'box' if task == 'box' else 'hammer'
+    pose = lambda s: next(o for o in s['objects'] if o['name'] == name)
+    first = next((c for c in cmds if closes(c)), None)
+    t1 = first['time'] if first else steps[-1]['time']
+    seg = [s for s in steps if s['time'] <= t1+1e-9]
+    a, b = pose(seg[0]), pose(seg[-1])
+    share = Counter()
+    for s0, s1 in zip(seg, seg[1:]):
+        dmove = float(np.linalg.norm(np.subtract(pose(s1)['position'], pose(s0)['position'])))
+        act = next((c for c in reversed(cmds) if c['time'] <= s1['time']+1e-9 and end_time(c) >= s1['time']-1e-9), None)
+        share[KIND.get(act['type'], act['type']) if act else '空隙'] += dmove
+    tot = sum(share.values())
+    return {'closed': first is not None, 'rot_deg': quat_angle(a['quat_wxyz'], b['quat_wxyz']),
+            'move_cm': 100*float(np.linalg.norm(np.subtract(b['position'], a['position']))),
+            'during': {k: v/tot for k, v in share.most_common()} if tot > 0 else {}}
+
+
+def pregrasp_phase(task, data, T, extra, listed):
+    from scipy.stats import fisher_exact
+    rows = {}
+    for name, cell in data.items():
+        for k, r in cell.items():
+            r['pre'] = pregrasp(task, RUNS/r['run'])
+    ref_max = max((r['pre']['move_cm'] for r in data['reference'].values() if r['pre']['closed']), default=None)
+    lines = [f'# 合手前拨动 {task}', f'本机参考见过的最大平移 {ref_max:.2f} cm' if ref_max is not None else '本机参考没有合手']
+    if T is None:
+        print('\n'.join(lines))
+        return None
+    dist = lambda p: p['rot_deg'] > TURN_LINE_DEG or p['move_cm'] > T
+    lines.append(f'线：转角 > {TURN_LINE_DEG:.0f}° 或平移 > {T:.2f} cm')
+    succ = [dist(r['pre']) for name, cell in data.items() if name != 'reference'
+            for r in cell.values() if r['success'] and r['r1']['contact']] + [bool(x) for x in extra]
+    b_out, b_n = sum(succ), len(succ)
+    lines.append(f'全任务成功的模型回合被拨动：{b_out}/{b_n}（本机 {b_n-len(extra)}，另一台抄来 {len(extra)}）')
+    res = {'T': T, 'ref_max': ref_max, 'baseline': [b_out, b_n], 'cells': {}}
+    for name, cell in data.items():
+        con = [r for r in cell.values() if r['r1']['contact'] and r['pre']['closed']]
+        lines += ['', f'## {name}']
+        for grp, sel in (('成功', True), ('失败', False)):
+            g = [r['pre'] for r in con if r['success'] == sel]
+            if g:
+                dur = Counter(max(p['during'], key=p['during'].get) for p in g if p['during'])
+                lines.append(f"- {grp} {len(g)}：转角 {med([p['rot_deg'] for p in g])}°，平移 {med([p['move_cm'] for p in g])} cm，"
+                             f"被拨动 {sum(dist(p) for p in g)}/{len(g)}，拨动最多发生在 {dict(dur)}")
+        nc = [r['pre'] for r in cell.values() if not r['pre']['closed']]
+        if nc:
+            lines.append(f"- 从没合手 {len(nc)}（读到回合结束，不进检验）：转角 {med([p['rot_deg'] for p in nc])}°，平移 {med([p['move_cm'] for p in nc])} cm")
+        nc2 = [r['pre'] for r in cell.values() if r['pre']['closed'] and not r['r1']['contact']]
+        if nc2:
+            lines.append(f"- 合了手但没到接触 {len(nc2)}（不进检验）：被拨动 {sum(dist(p) for p in nc2)}/{len(nc2)}")
+        fails = [dist(r['pre']) for r in con if not r['success']]
+        test = None
+        if name == 'reference':
+            pass
+        elif name in listed:
+            lines.append(f'- 只列数（写定前看过相近的数）：失败被拨动 {sum(fails)}/{len(fails)}')
+        elif len(fails) >= MIN_GROUP and b_n >= MIN_GROUP:
+            p = float(fisher_exact([[sum(fails), len(fails)-sum(fails)], [b_out, b_n-b_out]], alternative='two-sided')[1])
+            test = {'p': p, 'verdict': '失败的回合合手前物体被拨动了' if p < ALPHA else '说明不了'}
+            lines.append(f"- 检验：失败被拨动 {sum(fails)}/{len(fails)} 对 成功 {b_out}/{b_n}，Fisher p = {p:.4f}，{test['verdict']}")
+        else:
+            lines.append(f'- 不检验：到了接触的失败 {len(fails)}，成功模型回合 {b_n}；失败被拨动 {sum(fails)}/{len(fails)}')
+        res['cells'][name] = {'fail': [sum(fails), len(fails)], 'test': test}
+    lines += ['', '| 格 | 回合 | 成 | 接触 | 转角° | 平移 cm | 被拨动 | 发生在 |', '|---|---|---|---|---|---|---|---|']
+    for name, cell in data.items():
+        for k, r in cell.items():
+            p = r['pre']
+            lines.append(f"| {name} | {k} | {'成' if r['success'] else '败'} | {'是' if r['r1']['contact'] else '否'} | "
+                         f"{p['rot_deg']:.1f} | {p['move_cm']:.1f} | {'是' if dist(p) else '否'} | "
+                         f"{' '.join(f'{a}{b:.0%}' for a, b in p['during'].items())} |")
+    print('\n'.join(lines))
+    return res
+
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument('phase', choices=('read', 'range'))
+    p.add_argument('phase', choices=('read', 'range', 'pregrasp'))
     p.add_argument('--task', choices=('box', 'dd', 'door'), required=True)
     p.add_argument('--touch')
     p.add_argument('--exp6-dir', type=Path)
@@ -672,6 +760,8 @@ def main():
     p.add_argument('--load', type=Path)
     p.add_argument('--extra', default='[]')
     p.add_argument('--out', type=Path)
+    p.add_argument('--T', type=float)
+    p.add_argument('--listed', nargs='*', default=[])
     a = p.parse_args()
     if a.phase == 'read':
         touch = json.loads((RUNS/a.touch).read_text()) if a.touch else None
@@ -692,6 +782,17 @@ def main():
                                     if x['cell'] != 'reference'], default=lambda v: round(float(v), 2), separators=(',', ':')))
         if a.out:
             a.out.write_text(json.dumps(data, indent=1, default=float))
+    elif a.phase == 'pregrasp':
+        data = json.loads(a.load.read_text())
+        res = pregrasp_phase(a.task, data, a.T, json.loads(a.extra), set(a.listed))
+        if a.out and res is not None:
+            a.out.write_text(json.dumps({'results': res, 'rows': {n: {k: {'run': r['run'], 'success': r['success'],
+                                         'contact': r['r1']['contact'], 'pre': r['pre']} for k, r in c.items()}
+                                         for n, c in data.items()}}, indent=1, default=float))
+        if res is not None:
+            print('SUCCPRE ' + json.dumps([int(r['pre']['rot_deg'] > TURN_LINE_DEG or r['pre']['move_cm'] > a.T)
+                                           for n, c in data.items() if n != 'reference' for r in c.values()
+                                           if r['success'] and r['r1']['contact']]))
     else:
         data = json.loads(a.load.read_text())
         extra = json.loads(a.extra)
