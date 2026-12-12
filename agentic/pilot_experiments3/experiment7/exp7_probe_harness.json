@@ -1,0 +1,224 @@
+{
+ "_about": "Experiment 7, step 1 only: the squat probe (exp7_scripted.SquatProbe), one commander per pelvis height. Extends exp7_harness.json; only the command budget is wider (a probe episode: 4 leans x 2 distances x up to 6 reaches + 6 holds + 1 rest, about 110 commands at most). Not used for any other step. Version 2 (12-11 02:10): two box distances and a rest pose after every ladder; version 1 (one distance 0.45 m, hands back to the first rung) played h070 once, see README step 1.",
+ "extends": "exp7_harness.json",
+ "budgets": {
+  "max_commands": 140,
+  "max_commander_calls": 180
+ },
+ "commanders": {
+  "squat_h070": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.7,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
+   }
+  },
+  "squat_h060": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.6,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
+   }
+  },
+  "squat_h050": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.5,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
+   }
+  },
+  "squat_h045": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.45,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
+   }
+  },
+  "squat_h040": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.4,
+    "pitches_deg": [
+     0,
+     15,
+     30,
+     45
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33,
+     0.255,
+     0.18,
+     0.105
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.3,
+     0.45
+    ]
+   }
+  },
+  "reach_far_h045": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.45,
+    "pitches_deg": [
+     0
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.35,
+     0.4
+    ]
+   },
+   "_about": "Step 2 second round, option B's extra cells (coordinator 12-11): no stand, pelvis 0.45, no lean, box 0.35 / 0.40 m ahead of the feet, rungs down to 0.33 (does 0.405 arrive?)."
+  },
+  "reach_far_h050": {
+   "kind": "scripted",
+   "file": "exp7_scripted.py",
+   "name": "SquatProbe",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "height_m": 0.5,
+    "pitches_deg": [
+     0
+    ],
+    "box_z_m": [
+     0.555,
+     0.405,
+     0.33
+    ],
+    "arrival_m": 0.05,
+    "arrival_deg": 20.0,
+    "stand_m": 0.76,
+    "ahead_m": [
+     0.35,
+     0.4
+    ]
+   },
+   "_about": "Step 2 second round, option B's extra cells (coordinator 12-11): no stand, pelvis 0.50, no lean, box 0.35 / 0.40 m ahead of the feet, rungs down to 0.33 (does 0.405 arrive?)."
+  }
+ }
+}

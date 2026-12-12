@@ -78,6 +78,12 @@ class Hooks:
         robot = env.scene['robot']
         self.body_names = list(robot.body_names)
         self.wrist_ids = [self.body_names.index(f'{s}_wrist_yaw_link') for s in ('left', 'right')]
+        # third pilot batch, experiment 7 (run_oracle.py --log-feet, off by default): both ankle-roll links per step
+        self.feet_ids = ([self.body_names.index(f'{s}_ankle_roll_link') for s in ('left', 'right')]
+                         if os.environ.get('KVLA_LOG_FEET') == '1' else None)
+        # experiment 7, step 2 second round (run_oracle.py --log-knees, off by default): both knee links per step
+        self.knee_ids = ([self.body_names.index(f'{s}_knee_link') for s in ('left', 'right')]
+                         if os.environ.get('KVLA_LOG_KNEES') == '1' else None)
         sensor = env.scene.sensors['contact_forces']
         self.sensor_names = list(sensor.body_names)
         self.last_success = None
@@ -218,6 +224,14 @@ class Hooks:
             scene = json.loads((self.run/'grasp-scene.json').read_text())
             table = next(c for c in scene['colliders_near_box'] if 'PackingTable' in c['path'])
             objects.append(region('table', table['min'], table['max'], top_z=table['max'][2]))
+            low = self.run/'low-box.json'   # third pilot batch, experiment 7 (--low-box): the stand under the moved box
+            if low.exists():
+                record = json.loads(low.read_text())
+                stand = record.get('stand')
+                if stand:
+                    objects.append(region('low_stand', stand['min'], stand['max'], top_z=stand['top_z'],
+                                          note='fixed stand the box starts on'))
+                extra['low_box'] = record
             surfaces = self.rewards._get_shelf_support_surfaces_world(self.env)[0]
             base = min(s[4] for s in surfaces)
             target_top = base+self.rewards._SHELF_ACTIVE_LAYER_Z_FROM_BASE_M
@@ -336,11 +350,49 @@ class Hooks:
         cpu = lambda x: x[0].detach().cpu().numpy().copy()
         path = self.run/'loop'/f'capture-{self.captures:03d}.npz'
         now = float(self.env.sim.current_time)
+        extra = self.vision_extras(camera, data, cpu) if os.environ.get('COMMAND_VISION') == '1' else {}
         np.savez_compressed(path, rgb=cpu(data.output['rgb'])[..., :3], K=cpu(data.intrinsic_matrices),
                             camera_position=cpu(data.pos_w), camera_rotation=rotation_wxyz(cpu(data.quat_w_ros)),
-                            time=now, camera_name=name, camera_convention='ros_optical')
+                            time=now, camera_name=name, camera_convention='ros_optical', **extra)
         self.captures += 1
         return {'capture_path': str(path), 'time': now, 'camera_name': name}
+
+    def vision_extras(self, camera, data, cpu):
+        """Experiment 5's "see the positions yourself" cell (``COMMAND_VISION=1``, set by the launcher only for a
+        commander with ``vision``): the depth image and the camera's pose at this instant. The pose the camera itself
+        reports (``pos_w`` / ``quat_w_ros``) stays at the spawn pose while the robot moves (seen in the logs; see also
+        ``pointing_capture.camera_mount``), so the pose here is the measured pose of the body the camera hangs on
+        (``d435_link``, else ``torso_link``) times the camera's fixed offset from that body, read once from the scene
+        description (both prims at the same instant, so the ratio is the mount). Only the robot's own state is used."""
+        robot = self.env.scene['robot']
+        if getattr(self, 'camera_mount', None) is None:
+            import omni.usd
+            from pxr import Usd, UsdGeom
+            stage = omni.usd.get_context().get_stage()
+            body = 'd435_link' if 'd435_link' in self.body_names else 'torso_link'
+            cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+            world = lambda p: np.array(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(p)), dtype=float).T
+            T_body = world(f'/World/envs/env_0/Robot/{body}')
+            T_cam = world(camera.cfg.prim_path.replace('env_.*', 'env_0'))
+            for T in (T_body, T_cam):          # drop any scale
+                T[:3, :3] /= np.linalg.norm(T[:3, :3], axis=0, keepdims=True)
+            rel = np.linalg.inv(T_body) @ T_cam
+            # USD cameras look along -z with +y up; ROS optical: +z forward, +y down, +x right.
+            rel[:3, :3] = rel[:3, :3] @ np.diag([1., -1., -1.])
+            self.camera_mount = {'body': body, 'index': self.body_names.index(body), 'relative': rel}
+            (self.run/'loop'/'camera_mount.json').write_text(json.dumps(
+                {'body': body, 'relative': rel.tolist(), 'camera_prim': camera.cfg.prim_path}, indent=1))
+        m = self.camera_mount
+        state = robot.data.body_state_w[0, m['index'], :7].detach().cpu().numpy().astype(float)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = rotation_wxyz(state[3:7]), state[:3]
+        live = T @ m['relative']
+        out = {'camera_position_live': live[:3, 3], 'camera_rotation_live': live[:3, :3],
+               'camera_pose_body': m['body']}
+        if 'distance_to_image_plane' in data.output:
+            out.update(depth=cpu(data.output['distance_to_image_plane']).squeeze(-1).astype(np.float32),
+                       depth_kind='distance_to_image_plane')
+        return out
 
     # ---- step 4: the box fixed to the hands --------------------------------------------------
     def attach_state(self):
@@ -421,6 +473,10 @@ class Hooks:
                'hands_closed': [bool(self.provider._left_hand_binary_state), bool(self.provider._right_hand_binary_state)],
                'hip_contact_n': hip, 'other_contacts_n': other,
                'objects': [{k: o[k] for k in ('name', 'position', 'yaw_deg', 'quat_wxyz')} for o in self.movable()]}
+        if self.feet_ids is not None:
+            row['feet_pos'] = data.body_pos_w[0, self.feet_ids].detach().cpu().numpy().tolist()
+        if self.knee_ids is not None:
+            row['knees_pos'] = data.body_pos_w[0, self.knee_ids].detach().cpu().numpy().tolist()
         if self.task == 'pp_box':
             from arena.grasp_scene import read_contact
             box = read_contact(env)
