@@ -123,6 +123,35 @@ def brief(c):
     return {'index': c['index'], 'time': round(c['time'], 2), **cmd}
 
 
+# Door, second set (README; added by the coordinator 12-12 after seeing the first set's ~1 m differences): the measured
+# wrists and root in steps.jsonl at the first step a hand touches the door, relative to the handle (lever) link at that
+# step; pelvis height and torso pitch are not in steps.jsonl, so c and d stay empty.
+DOOR_AT_TC = False
+
+
+def quat_mat(q):
+    w, x, y, z = q
+    return np.array([[1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w)],
+                     [2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w)],
+                     [2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]])
+
+
+def door_at_tc(t_c, hands, step, episode):
+    _, yaw = obj('door', step, episode)
+    handle = (step.get('door') or {}).get('handle_link_pos')
+    centre = np.asarray(handle, float) if handle is not None else obj('door', step, episode)[0]
+    R = rz(-yaw)
+    out = {'t_c': t_c, 'hands': list(hands), 'measured': True, 'close_index': None, 'close_time': step['time'],
+           'frame': {'centre': centre.tolist(), 'yaw_deg': math.degrees(yaw), 'handle_from_step': handle is not None},
+           'pelvis_m': None, 'torso_deg': None,
+           'root_local': (R @ np.r_[np.asarray(step['root_pos'][:2], float)-centre[:2], 0.])[:2].tolist(), 'wrist': {},
+           'commands': {}}
+    for i, side in enumerate(SIDES):
+        out['wrist'][side] = {'local': (R @ (np.asarray(step['wrist_pos'][i], float)-centre)).tolist(),
+                              'rot': (R @ quat_mat(step['wrist_quat'][i])).tolist()}
+    return out
+
+
 # ---- ruler 1 --------------------------------------------------------------------------------------
 def contact_state(task, episode):
     steps, cmds = episode['steps'], episode['commands']
@@ -130,6 +159,8 @@ def contact_state(task, episode):
     if tc is None:
         return None
     t_c, hands = tc
+    if task == 'door' and DOOR_AT_TC:
+        return door_at_tc(t_c, hands, nearest(steps, t_c), episode)
     if task == 'door':
         src = [c for c in cmds if executed(c) and c['time'] <= t_c+1e-9]
     else:
@@ -240,10 +271,11 @@ def diffs(task, m, r):
             out[f'{tag}_{k}'], kinds[f'{tag}_{k}'] = float(d[i]), 'pos'
             raw[f'{tag}_{k}'] = (100*a['local'][i], 100*b['local'][i])
         out[f'{tag}_b'], kinds[f'{tag}_b'] = angle_deg(a['rot'], b['rot']), 'ang'
-    out['c'], kinds['c'] = 100*(m['cs']['pelvis_m']-r['cs']['pelvis_m']), 'pos'
-    raw['c'] = (100*m['cs']['pelvis_m'], 100*r['cs']['pelvis_m'])
-    out['d'], kinds['d'] = m['cs']['torso_deg']-r['cs']['torso_deg'], 'ang'
-    raw['d'] = (m['cs']['torso_deg'], r['cs']['torso_deg'])
+    if m['cs']['pelvis_m'] is not None and r['cs']['pelvis_m'] is not None:   # empty in the door's second set
+        out['c'], kinds['c'] = 100*(m['cs']['pelvis_m']-r['cs']['pelvis_m']), 'pos'
+        raw['c'] = (100*m['cs']['pelvis_m'], 100*r['cs']['pelvis_m'])
+        out['d'], kinds['d'] = m['cs']['torso_deg']-r['cs']['torso_deg'], 'ang'
+        raw['d'] = (m['cs']['torso_deg'], r['cs']['torso_deg'])
     out['e'], kinds['e'] = 100*float(np.linalg.norm(np.subtract(m['cs']['root_local'], r['cs']['root_local']))), 'pos'
     raw['e'] = (m['cs']['root_local'], r['cs']['root_local'])
     if task != 'door':
@@ -763,7 +795,10 @@ def main():
     p.add_argument('--out', type=Path)
     p.add_argument('--T', type=float)
     p.add_argument('--listed', nargs='*', default=[])
+    p.add_argument('--door-at-tc', action='store_true', help='door, second set')
     a = p.parse_args()
+    global DOOR_AT_TC
+    DOOR_AT_TC = a.door_at_tc
     if a.phase == 'read':
         touch = json.loads((RUNS/a.touch).read_text()) if a.touch else None
         exp6 = None
