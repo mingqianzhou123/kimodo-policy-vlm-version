@@ -121,13 +121,17 @@ class CarryScript:
         raise AssertionError(name)
 
 
-class PelvisProbe:
-    """Check of the bridge (not a task): the lowest pelvis height the prompt allows, held, then up again, then done."""
+class FactProbe:
+    """Check of the bridge and of the prompt's robot facts (not a task): a sideways walk with both hands open (do the
+    hands go to the sides first?), a 90 degree turn, the right hand closed and a walk (are the arms held as they
+    were?), the hand opened, then the prompt's pelvis heights 0.40, 0.45 (is the episode stopped?) and 0.79, then done.
+    The walks and turn also show the error left after the corrections."""
 
-    def __init__(self, task='simple_carry', heights=(0.40, 0.45, 0.79)):
-        self.heights = list(heights)
+    def __init__(self, task='simple_carry'):
+        self.steps = [{'type': 'walk', 'forward_m': 0., 'left_m': 0.4}, {'type': 'turn', 'left_deg': 90},
+                      {'type': 'hand', 'right': 'close'}, {'type': 'walk', 'forward_m': 0.4, 'left_m': 0.},
+                      {'type': 'hand', 'right': 'open'}, {'type': 'pelvis_height', 'height_m': 0.40},
+                      {'type': 'pelvis_height', 'height_m': 0.45}, {'type': 'pelvis_height', 'height_m': 0.79}]
 
     def next(self, observation):
-        if not self.heights:
-            return None
-        return {'type': 'pelvis_height', 'height_m': self.heights.pop(0)}
+        return self.steps.pop(0) if self.steps else None
