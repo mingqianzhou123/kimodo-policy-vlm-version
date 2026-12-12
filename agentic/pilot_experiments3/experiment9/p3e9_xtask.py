@@ -510,7 +510,7 @@ def read_cells(task, ref_pattern, cells, touch, exp6):
     for name, rows in data.items():
         for k, row in rows.items():
             row['diff'] = diffs(task, row['r1'], ref[k]['r1']) if k in ref else None
-            row['bins'] = bins(task, row, dd)
+            row['bins'] = bins(task, row, row['diff'])
     return data
 
 
