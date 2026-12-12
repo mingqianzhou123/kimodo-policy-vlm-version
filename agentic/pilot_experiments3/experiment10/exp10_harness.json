@@ -137,6 +137,24 @@
       "file": "exp10_scripted.py",
       "name": "PickScript",
       "_about": "The pick tasks (2026-12-12): ground truth of the box, walk to the carry start relative to the box, then the carry script's reach, close and lift. The planner section as the model cell (correction walks on)."
+    },
+    "scripted_bend_pick_062": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "PickScript",
+      "options": {
+        "pelvis_m": 0.62
+      },
+      "_about": "Development (BendPickTeleop demos): scripted_pick with a pelvis_height 0.62 m before the reach (the box is 25 cm lower than in the carry; standing, the reach is refused as beyond the arm)."
+    },
+    "scripted_bend_pick_055": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "PickScript",
+      "options": {
+        "pelvis_m": 0.55
+      },
+      "_about": "Development (BendPickTeleop demos): scripted_pick with a pelvis_height 0.55 m before the reach (the box is 25 cm lower than in the carry; standing, the reach is refused as beyond the arm)."
     }
   }
 }
