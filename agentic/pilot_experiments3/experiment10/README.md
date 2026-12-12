@@ -637,3 +637,72 @@ Codex 只回文字，深度图不直接给它看，照实验 5 的测距：
 3. 把 640×360 的图上下补黑边凑成 640×480：内参的 cy 变成 240，图上有一块没有内容，不建议。
 
 **如果定了 1 或 2，并行和时间**：每个回合一个 Isaac 进程约 6.4 GB。卡 2 空闲约 30.9 GB，留 4 GB 余量，可以同时跑 4 个（25.6 GB）。每个回合多出约 45 s 启动；每次给 Codex 看图多 0.1 s。
+
+## 加活（12-12 总控转达用户的决定）：再接三个拿取任务
+
+用户原话“接三个拿取任务”。每个任务两步：先用脚本加真值确认链路做得成（纯 MuJoCo，示教场景上调、评测回合只跑一次只测不调），再上模型（设置和跨桌那一格相同）。跨桌搬运的模型那一格仍排第一。
+
+### 第 1 步：读清楚（12-12 13:20–13:40，代码和数据在开发机上读，论文在网页上读）
+
+**来源**：SIMPLE 代码 `main` 5d6c6a8（和跨桌同一份）；官方评测回合 `USC-PSI-Lab/SIMPLE-eval`（Hugging Face，公开，不用登录，下到开发机 `_local/simple/SIMPLE/data/SIMPLE-eval/`）；示教数据的目录信息 `SIMPLE-decoupled-wbc-Teleop` / `-MP` 的 `meta/`；论文 arXiv 2606.08278 v2（2026-10-12）和 v1 的网页版；ATLAS 论文 arXiv 2611.39194 v1（2026-11-29）网页版。下载脚本 `_local/simple/setup/n_pick_data.sh`（不进 git）。
+
+**三个名字在代码里对应什么**
+
+| 论文里的名字 | 代码里的环境 | 现在的代码里有没有 | 官方评测回合 |
+|---|---|---|---|
+| XMovePick | `simple/G1WholebodyXMovePickTeleop-v0` | 有 | 4 档（dr-level-0 / 1 / 2 / hard）× 10 |
+| BendPick | 论文表 1 的表头写明是 `BendPickMP-v0`（动作规划数据）；另有 `G1WholebodyBendPickTeleop-v0`（遥操作数据） | 两个都有 | MP：5 档（多一档 hard-old）× 10；Teleop：4 档 × 10 |
+| XMoveBendPick | `G1WholebodyXMoveBendPickTeleop-v0` | **没有**。任务文件 `g1_wholebody_xmove_bend_pick_teleop.py` 在 eef474f（2026-08-30）被删，最后一版在 c0a01ce（08-14）。现在的评测集里也没有它 | 只有旧评测集 `psi-data/simple-eval/…XMoveBendPickTeleop-v0-deprecated.zip`：3 档 × 10（下到开发机 `data/deprecated-eval/`，只读了内容） |
+
+**各任务的设定**（代码原文和评测回合里读的）
+
+| | XMovePickTeleop | BendPickTeleop | BendPickMP | XMoveBendPickTeleop（已删） |
+|---|---|---|---|---|
+| 机器人 | `g1_sonic`（和跨桌同一个） | `g1_sonic` | **`g1_wholebody`（另一个机器人类）** | `g1_sonic` |
+| 官方控制器 | decoupled WBC（`eval_decoupled_wbc`） | 同左 | 动作规划那一套（`cli/eval.py`），CuRobo 加脚本化下肢 | decoupled WBC |
+| 场景 | HSSD scene0，单张桌子，桌面高 0.58 m | 同 scene0，桌面高 0.40 m | 同 scene0，**桌面高 0.0 m（贴地），机器人出生骨盆高 0.38 m** | scene0，桌面高 0.45 m |
+| 物体 | 饼干盒（评测回合 40 个都是），干扰物 3 个 | 饼干盒，干扰物 2 个 | 饼干盒，干扰物 3 个 | 饼干盒 |
+| 饼干盒位置 | x −0.32…−0.24（桌沿 x = −0.325，盒子贴着桌沿），中心高 0.693 m | x −0.38…−0.31（桌沿 −0.425），中心高 0.513 m | x −0.32…−0.29，中心高 0.113 m | x −0.30…−0.25，中心高 0.563 m |
+| 机器人出生 | x −0.9…−1.0，要往前走约 0.3 m | x −0.60…−0.66，不用走 | x −0.60…−0.66 | 读回合时没取到，下一步复位时量 |
+| 用哪只手 | 官方数据生成的分解写的是右手 Dex3（`hand_uid="dex3_right"`，左掌锁住） | 右手 | 右手 | 右手 |
+| 官方成功判定（代码原文） | `reward = clip((盒子高 − 初始高) / 0.1, 0, 1)`，`reward >= success_criteria` 那一步判成功 | 同一公式 | 同一公式 | 同一公式 |
+| 实际门槛 | `success_criteria` 默认 0.9，即**抬高 9 cm** | 任务元数据 0.8，即**抬高 8 cm** | 0.9，即 9 cm | 读旧代码时核对 |
+| 最大步数 | 800 步（16 s，任务元数据） | 800 步 | 400 步 | 800 步（旧评测集 1、2 档的元数据） |
+| 给基线的语言指令（评测回合原文） | “move forward to pick up the cracker box” | “bend the robot and pick up the cracker box” | “bend to pick up the cracker box” | “xmove to the table and bend to pick up the cracker box” |
+| 可当开发集的示教 | 遥操作示教 99 条（编号 1029–1127） | 遥操作示教 97 条（144–240） | 动作规划示教 91 条 | 现在的示教数据里没有 |
+
+几点核对：
+- **官方评测用每个任务自己的门槛**：命令行 `eval-decoupled-wbc` 的 `--success-criteria` 默认是 None，传到评测里不覆盖任务的值（`eval_decoupled_wbc.py` 第 838、348 行）。函数内部另一个默认值 0.5 走不到。所以跨桌搬运仍是 0.4（我们一直用的），**之前跨桌的结果不受影响**。
+- **论文的说法和代码不一样**：论文 v2 表 7 写 BendPick “Lift the target object more than 5 cm from the table”，XMovePick “Move laterally and lift the target object”。代码里是抬高 8 cm（BendPickTeleop）或 9 cm（另外两个），XMovePick 的指令是“往前走”，不是“横着走”。我们按代码判。
+- 评测回合 1、2 档的元数据里没有写最大步数和门槛，用的是任务类里的默认值（上表）；hard 档写了 800。
+
+**论文里的数**（arXiv 2606.08278 v2 表 1 “Single-Task Fine-Tuning Results”，每个任务各用 100 条示教单独微调，每档 10 个回合；v1 表 1 这几行逐格相同，v1 另有 InternVLA、H-RDT、EgoVLA 三行）。格式：0 级 / 1 级 / 2 级，各 /10。
+
+| 基线 | XMovePick | BendPick（即 BendPickMP） | XMoveBendPick |
+|---|---|---|---|
+| Ψ0 | 10 / 10 / 6 | 10 / 10 / 10 | 10 / 9 / 9 |
+| GR00T N1.6 | 10 / 10 / 7 | 7 / 7 / 6 | 4 / 4 / 1 |
+| π0.5 | 7 / 5 / 1 | 10 / 10 / 8 | 0 / 0 / 0 |
+| DreamZero | 10 / 10 / 10 | 9 / 9 / 8 | 0 / 0 / 1 |
+| Cosmos3 | 10 / 10 / 8 | 0 / 0 / 0 | 5 / 2 / 1 |
+| Diffusion Policy | 3 / 3 / 2 | 10 / 8 / 6 | 0 / 0 / 0 |
+| ACT | 10 / 10 / 5 | 10 / 9 / 9 | 9 / 10 / 10 |
+
+论文表 8（16 个任务一起微调，每档 20 个回合，%）里有 BendPickTeleop 和 XMovePickTeleop，没有 XMoveBendPick：
+- BendPickTeleop：Ψ0 100/50/50，π0.5 75/75/70，GR00T 100/100/80，Cosmos3-Nano 70/65/35，DreamZero 80/80/60；
+- XMovePickTeleop：Ψ0 100/100/60，π0.5 15/15/25，GR00T 0/0/0，Cosmos3-Nano 95/95/75，DreamZero 100/100/100。
+
+论文里没有写每个任务的最大步数，没有给语言指令的原文，也没有 ATLAS。
+
+**ATLAS**（arXiv 2611.39194 v1，表 1，每档 10 个，共 30）：XMovePick 10 / 10 / 9 = 29，XMoveBendPick 9 / 9 / 10 = 28，BendPick 10 / 10 / 10 = 30。用一段人的视频，不用机器人示教。它表里的基线数和 SIMPLE 论文表 1 逐格相同（写的是“scores from SIMPLE”），所以它的 BendPick 对的是 BendPickMP 那一列。
+- 成功标准：表 1 的说明写“using SIMPLE's success check”，第 4.2 节也说在 SIMPLE 自己的环境、物理、头部相机、复位状态和成功判定下跑；它自己的“抬高 5 cm、离接触点 12 cm 内”只出现在附录 H 的 Isaac Lab 实验里。论文没说 SIMPLE 那边的门槛是论文说的 5 cm 还是代码里的 8–9 cm，也没写它跑的是哪个环境名（MP 还是 Teleop、已删的 XMoveBendPickTeleop 怎么跑的）、最大步数和用的控制器（默认的跟踪器是 ScaleBFM）。
+- 所以和 ATLAS 并列时：两边都说是“官方判定”，但 ATLAS 没写清是哪一版；我们按代码的 8–9 cm 判，另报一列“抬高 ≥ 5 cm”（论文的说法），两种都从同一次运行里读。
+
+**要总控定的两件事**（下一节写我的建议）
+1. **BendPick 用哪个**：论文和 ATLAS 的数对的是 BendPickMP，但它是另一个机器人（`g1_wholebody`）和另一套控制器，盒子几乎贴地（桌面 0.0 m）。我们的链路是 `g1_sonic` + HEFT。BendPickTeleop 是我们这个机器人、桌面 0.40 m，有 40 个官方回合，能比的基线只有论文表 8（多任务微调）。
+2. **XMoveBendPick 怎么跑**：现在的代码里没有。能跑的办法是把被删的任务类（c0a01ce 那一版）原样放进我们自己的适配层里注册，用旧评测集的 30 个回合（3 档）。这不是现在的官方版本，要写明。
+
+**我的建议**
+1. BendPick 用 **BendPickTeleop**：和跨桌搬运、XMovePick 是同一个机器人和同一条链路，有 40 个官方回合，按代码的 8 cm 判。和论文、ATLAS 的 BendPick（MP）不是同一个任务，并列时写明；BendPickMP 要换机器人和控制器，不跑。
+2. XMoveBendPick 用**被删那一版的任务类**（c0a01ce），原样复制进我们的适配层注册，不改 SIMPLE 的代码；用旧评测集的 30 个回合。写明“已从官方代码里删掉的版本”。
+3. 先做 XMovePick（不用等这两件事），再按总控定的做另外两个。
