@@ -2,8 +2,9 @@
 
 The commander is experiment 5's "see the positions yourself" cell, unchanged (``experiment5/exp5_vision.py``
 ``VisionCommander``): the frozen experiment-3 prompt (c7dfe88, ``experiment3/vlm-config.md``) with one sentence
-replaced (``neutral``: the two-hands grip sentence -> experiment 3-6's neutral one; the task here is one-handed),
-then changed only by ``vision_template`` (camera section, the measure request, the box note, the observation heading), no object poses,
+replaced (``neutral``: the two-hands grip sentence -> experiment 3-6's neutral one; the task here is one-handed) and
+the robot facts that do not hold on SIMPLE set to what was measured (``simple_facts``: standing pelvis height,
+shoulder width, arm reach), then changed only by ``vision_template`` (camera section, the measure request, the box note, the observation heading), no object poses,
 the head camera image with the camera's pose and intrinsics, depth through the model's measure requests (30 per
 episode, at most 3 in a row, 8 pixels each). What differs on SIMPLE:
 
@@ -44,6 +45,28 @@ NEUTRAL = 'An object can be held with one hand or with both hands, by closing th
 P2_SHA256 = '9553c467168e1a3838b8ffb4042deeeb8fc5cfa00d56085d3917b60618f765c8'
 
 
+# The robot facts that do not hold on SIMPLE, each sentence changed to what was measured there and nothing else
+# (coordinator 2026-12-12, README '提示词里的机器人事实在 SIMPLE 上成不成立'): standing pelvis 0.745-0.747 m, shoulder joints
+# 0.29 m above the pelvis and 0.10 (pitch) / 0.14 (roll) m to the side, straight arm 0.375 m from the shoulder to the
+# wrist (the point hand_pose moves). The same G1 kinematics as HITCH's model (body offsets within 1.9 cm), so these
+# sentences were as far off on Arena.
+FACTS = [
+    ('Standing, its pelvis is about 0.78 m above the floor; the shoulders are about 0.3 m above the pelvis and 0.2 m to '
+     'either side of its centre line.',
+     'Standing, its pelvis is about 0.75 m above the floor; the shoulders are about 0.3 m above the pelvis and 0.15 m to '
+     'either side of its centre line.'),
+    ('Each arm reaches about 0.55 m from its shoulder.', 'Each arm reaches about 0.4 m from its shoulder to the wrist.'),
+]
+
+
+def simple_facts(prompt):
+    for old, new in FACTS:
+        if prompt.count(old) != 1:
+            raise ValueError(f'fact sentence not found once: {old[:40]}')
+        prompt = prompt.replace(old, new)
+    return prompt
+
+
 def neutral(frozen):
     """The frozen prompt block with the two-hands sentence replaced; checked equal to 3-6's p2 block by its sha256."""
     import hashlib
@@ -57,7 +80,7 @@ def neutral(frozen):
 
 def frozen_prompt(config):
     spec = config['commanders']['codex_gpt']
-    return neutral(load_prompt(Path(spec['_dir'])/spec['page']))
+    return simple_facts(neutral(load_prompt(Path(spec['_dir'])/spec['page'])))
 
 
 def obj(observation, name):
@@ -117,7 +140,7 @@ def make_commander(spec, config, make, task):
         raise ValueError('built for SIMPLE simple_carry only')
     commanders = config['commanders']
     vspec = commanders[spec['vlm']]
-    frozen = neutral(load_prompt(Path(vspec['_dir'])/vspec['page']))
+    frozen = simple_facts(neutral(load_prompt(Path(vspec['_dir'])/vspec['page'])))
     limits = {**config.get('limits', {}), **vspec.get('limits', {})}
     if spec['arm'] == 'vision_check':
         return VisionCheckSimple(limits, frozen, make(commanders[spec['reference']]))

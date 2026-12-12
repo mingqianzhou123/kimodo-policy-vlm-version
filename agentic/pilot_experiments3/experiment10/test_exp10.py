@@ -15,15 +15,18 @@ def test_prompt_file_matches_the_template():
     from exp5_vision import vision_template
     from kimodo_vla.agent.commander import load_prompt
     sys.path.insert(0, str(HERE))
-    from exp10_codex import NEUTRAL, TWO_HANDS, neutral
+    from exp10_codex import FACTS, NEUTRAL, TWO_HANDS, neutral, simple_facts
     text = (HERE/'codex-prompt.txt').read_text()
     body = text[text.index('\n\n')+2:]
     frozen = load_prompt(HERE.parents[1]/'pilot_experiments2'/'experiment3'/'vlm-config.md')
-    assert body == vision_template(neutral(frozen))
-    # = experiment 5's vision template with only that sentence replaced
+    assert body == vision_template(simple_facts(neutral(frozen)))
+    # = experiment 5's vision template with only the grip sentence and the SIMPLE fact sentences replaced
     e5 = (HERE.parents[1]/'pilot_experiments2'/'experiment5'/'vision-prompt.txt').read_text()
     e5 = e5[e5.index('\n\n')+2:]
-    assert e5.strip() == vision_template(frozen).strip() and body.strip() == e5.strip().replace(TWO_HANDS, NEUTRAL)
+    expected = e5.strip().replace(TWO_HANDS, NEUTRAL)
+    for old, new in FACTS:
+        expected = expected.replace(old, new)
+    assert e5.strip() == vision_template(frozen).strip() and body.strip() == expected
 
 
 def test_task_line_is_simple_verbatim():
