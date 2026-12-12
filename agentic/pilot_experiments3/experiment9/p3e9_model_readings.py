@@ -30,6 +30,9 @@ NAMES = {'closed': '合手后', 'mid_lift': '抬起过程中', 'after_lift_1s': 
 SLIP_S = 2.0
 MIN_N = 3
 LOOSE = ('touch', 'liftouch')
+LOW_DZ_M = .02     # README amendment: a box still 2 cm or more above its start 1 s after holding ended was not dropped
+GROUPS = {'held': '拿住', 'dropped': '掉了', 'opened': '张手', 'low': '抬得低'}
+RULE = 'written'   # 'written' (README rules as committed in 74c01d7) or 'amended' (README, 12-12 12:10)
 
 
 def nearest(steps, t):
@@ -53,13 +56,16 @@ def safe_gap(c):
         return None
 
 
-def reading(episode, span, touch_hw, rest, lifted_m):
+def reading(episode, span, touch_hw, rest, lifted_m, moment):
     import exp2_funnel as fn
     rows = window(episode['steps'], *span)
     if not rows:
         return None
     mid = (span[0]+span[1])/2
-    if not fn.holding(nearest(rows, mid), rest, lifted_m):
+    s_mid = nearest(rows, mid)
+    in_hand = (fn.closed(s_mid) if RULE == 'amended' and moment in ('closed', 'mid_lift')
+               else fn.holding(s_mid, rest, lifted_m))
+    if not in_hand:
         return {'held': False}
     gap = float(np.median([fn.gap(s) for s in rows]))
     tg = safe_gap(pose_at(episode, mid))
@@ -88,6 +94,12 @@ def episode_row(run, tools, touch, model_only=True):
     row = {'run': run.name, 'seed': seed, 'touch_hw_m': touch_hw, 'success_cut': judged['cut']['success'],
            'success_tail': judged['tail']['success']}
     t_lift = next((s['time'] for s in steps if fn.holding(s, rest, lifted_m)), None)
+    if RULE == 'amended' and t_lift is not None:
+        t_close = next((s['time'] for s in steps if fn.closed(s)), None)
+        first = None if t_close is None else next(
+            (c for c in episode['commands'] if c['type'] == 'hand_pose' and executed(c) and c['time'] >= t_close-1e-9), None)
+        t_lift = None if first is None else next(
+            (s['time'] for s in steps if s['time'] >= first['time']-1e-9 and fn.holding(s, rest, lifted_m)), None)
     row['t_lift'] = t_lift
     if t_lift is None:
         row['status'] = 'no_lift'
@@ -108,6 +120,9 @@ def episode_row(run, tools, touch, model_only=True):
     hold = fn.hold_end(episode, t, t_lift)
     if not hold['held_to_end'] and hold['after_lift_s'] < SLIP_S:
         row['group'] = 'dropped' if hold['how'] == 'box_low' else 'opened'
+        if RULE == 'amended' and row['group'] == 'dropped' and hold['dz_after_1s_m'] >= LOW_DZ_M:
+            row['group'] = 'low'
+        row['dz_after_1s_m'] = hold['dz_after_1s_m']
     else:
         row['group'] = 'held'
     row['hold_end_after_lift_s'] = None if hold['held_to_end'] else hold['after_lift_s']
@@ -115,7 +130,7 @@ def episode_row(run, tools, touch, model_only=True):
     t0, t1 = lift['time'], end_time(lift)
     spans = {'closed': (t0-.2, t0), 'mid_lift': ((t0+t1)/2-.1, (t0+t1)/2+.1), 'after_lift_1s': (t1+.9, t1+1.1)}
     row['lift_cmd'] = [t0, t1]
-    row['moments'] = {m: reading(episode, spans[m], touch_hw, rest, lifted_m) for m in MOMENTS}
+    row['moments'] = {m: reading(episode, spans[m], touch_hw, rest, lifted_m, m) for m in MOMENTS}
     return row
 
 
@@ -194,13 +209,13 @@ def group_table(name, v):
     rows = list(v.values())
     status = Counter(r['status'] for r in rows)
     groups = Counter(r.get('group') for r in rows if r['status'] == 'read')
-    out = [f"**{name}**：{len(rows)} 个回合；截断成功 {sum(r['success_cut'] for r in rows)}；没抬起 {status['no_lift']}；"
+    out = [f"**{name}**（{'修订读法' if RULE == 'amended' else '写定读法'}）：{len(rows)} 个回合；截断成功 {sum(r['success_cut'] for r in rows)}；没抬起 {status['no_lift']}；"
            f"抬起指令是参考的 {status['reference_lift']}；抬起指令开始时没两手合着 {status['not_closed_at_lift']}；"
            f"没找到抬起指令 {status['no_lift_command']}；进读数 {status['read']}（拿住 {groups['held']}、"
-           f"2 s 内掉了 {groups['dropped']}、2 s 内张手 {groups['opened']}）", '',
+           f"2 s 内掉了 {groups['dropped']}、2 s 内张手 {groups['opened']}、抬得低 {groups['low']}）", '',
            '| 组 | 时刻 | 还拿着 / 已不在手里 | 每只手的力 N（两手平均） | 左 / 右 N | 对指令的压入 cm | 对贴面的压入 cm | 机器人其他部位 N |',
            '|---|---|---|---|---|---|---|---|']
-    for g in ('held', 'dropped', 'opened'):
+    for g in GROUPS:
         sel = [r for r in rows if r.get('group') == g]
         if not sel:
             continue
@@ -208,7 +223,7 @@ def group_table(name, v):
             got = [r['moments'][m] for r in sel if r['moments'].get(m)]
             held = [x for x in got if x.get('held')]
             q = lambda k: [x[k] for x in held if x.get(k) is not None]
-            out.append(f"| {dict(held='拿住', dropped='掉了', opened='张手')[g]}（{len(sel)}） | {NAMES[m]} | "
+            out.append(f"| {GROUPS[g]}（{len(sel)}） | {NAMES[m]} | "
                        f"{len(held)} / {len(got)-len(held)} | {fmt(q('force_n'))} | "
                        f"{fmt(q('force_left_n'))} / {fmt(q('force_right_n'))} | {fmt(q('press_cmd_m'), 100)} | "
                        f"{fmt(q('press_touch_m'), 100)} | {fmt(q('other_n'))} |")
@@ -232,7 +247,7 @@ def episode_table(name, v):
                 pt = '—' if x['press_touch_m'] is None else f"{100*x['press_touch_m']:.1f}"
                 cells = f"{x['force_left_n']:.1f} / {x['force_right_n']:.1f} | {pc} | {pt} | {x['other_n']:.1f}"
             he = '—' if r['hold_end_after_lift_s'] is None else f"{r['hold_end_after_lift_s']:.2f}"
-            out.append(f"| {name} | {k} | {dict(held='拿住', dropped='掉了', opened='张手')[r['group']]} | "
+            out.append(f"| {name} | {k} | {GROUPS[r['group']]} | "
                        f"{'成' if r['success_cut'] else '败'} | {he} | {NAMES[m]} | {cells} |")
     return out+['']
 
@@ -273,14 +288,17 @@ def main():
     p.add_argument('--band', nargs=2, action='append', default=[], metavar=('NAME', 'PATTERN'))
     p.add_argument('--bands', help='bands as printed (json) by a run with --band')
     p.add_argument('--cell', nargs=2, action='append', default=[], metavar=('NAME', 'PATTERN'))
+    p.add_argument('--rule', choices=('written', 'amended'), default='written')
     p.add_argument('--out', type=Path)
     a = p.parse_args()
+    global RULE
+    RULE = a.rule
     touch = json.loads((RUNS/a.touch).read_text())
     tools = {}
     band_cells = {name: cell(pattern, tools, touch, model_only=False) for name, pattern in a.band}  # the reference's own lift
     b = bands(band_cells) if band_cells else json.loads(a.bands)
     cells = {name: cell(pattern, tools, touch) for name, pattern in a.cell}
-    text = ['BANDS ' + json.dumps(b), ''] + band_lines(b)
+    text = [f'RULE {RULE}', 'BANDS ' + json.dumps(b), ''] + band_lines(b)
     for name, v in {**band_cells, **cells}.items():
         text += group_table(name, v)
     text += verdict_lines(cells, b)
@@ -288,7 +306,7 @@ def main():
         text += episode_table(name, v)
     print('\n'.join(text))
     if a.out:
-        a.out.write_text(json.dumps({'bands': b, 'band_cells': band_cells, 'cells': cells}, indent=1, default=float))
+        a.out.write_text(json.dumps({'rule': RULE, 'bands': b, 'band_cells': band_cells, 'cells': cells}, indent=1, default=float))
 
 
 if __name__ == '__main__':
