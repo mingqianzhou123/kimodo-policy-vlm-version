@@ -31,8 +31,9 @@ import numpy as np
 HERE = Path(__file__).resolve().parent
 EXP5 = HERE.parents[1]/'pilot_experiments2'/'experiment5'
 sys.path.insert(0, str(EXP5))
-from exp5_vision import (HEIGHT, WIDTH, VisionCommander, camera_block, camera_of, leaks, measure,  # noqa: E402
-                         moved_objects, project)
+import exp5_vision  # noqa: E402
+from exp5_vision import (VisionCommander, camera_block, camera_of, leaks, measure, moved_objects,  # noqa: E402
+                         project)
 from kimodo_vla.agent.commander import fill, load_prompt  # noqa: E402
 
 PROMPT_FILE = HERE/'codex-prompt.txt'
@@ -57,6 +58,37 @@ FACTS = [
      'either side of its centre line.'),
     ('Each arm reaches about 0.55 m from its shoulder.', 'Each arm reaches about 0.4 m from its shoulder to the wrist.'),
 ]
+
+
+# The image size (coordinator 2026-12-12, option 1): SIMPLE's head camera as Isaac renders it (the official baselines'
+# camera, ``head_stereo_left``: 640 x 360, fx = fy = 224.07, cx 320, cy 180), not experiment 5's 640 x 480. Only the
+# size in this sentence changes; the intrinsics reach the model in each observation's camera block.
+SIZE = ('640 x 480 pixels. A pixel is [u, v]: u from 0 at the left edge to 639 at the right, v from 0 at the top to 479 '
+        'at the bottom.',
+        '640 x 360 pixels. A pixel is [u, v]: u from 0 at the left edge to 639 at the right, v from 0 at the top to 359 '
+        'at the bottom.')
+IMAGE_SIZE = (640, 360)
+
+
+def simple_size(template):
+    if template.count(SIZE[0]) != 1:
+        raise ValueError('the image size sentence not found once')
+    return template.replace(*SIZE)
+
+
+def use_simple_image_size():
+    """Experiment 5's vision code reads the image size from its module globals (the measure request's pixel range and
+    the camera block's image_size): set them to SIMPLE's, in this process only."""
+    exp5_vision.WIDTH, exp5_vision.HEIGHT = IMAGE_SIZE
+
+
+class VisionCommanderSimple(VisionCommander):
+    """Experiment 5's commander with SIMPLE's image size (``SIZE``); nothing else differs."""
+
+    def __init__(self, *args, **kwargs):
+        use_simple_image_size()
+        super().__init__(*args, **kwargs)
+        self.template = simple_size(self.template)
 
 
 def simple_facts(prompt):
@@ -87,7 +119,7 @@ def obj(observation, name):
     return next((o for o in observation.get('objects', []) if o['name'] == name), None)
 
 
-class VisionCheckSimple(VisionCommander):
+class VisionCheckSimple(VisionCommanderSimple):
     """The fixed script drives; at each capture the truth is projected and measured (see the module docstring)."""
 
     def __init__(self, limits, frozen, reference):
@@ -107,7 +139,7 @@ class VisionCheckSimple(VisionCommander):
         for name, point, lo, hi in targets:
             u, v, z = project(point, K, R, t)
             entry = {'truth_point': [round(float(x), 4) for x in point], 'forward_m': round(z, 3)}
-            inside = u is not None and 0 <= u <= WIDTH-1 and 0 <= v <= HEIGHT-1
+            inside = u is not None and 0 <= u <= IMAGE_SIZE[0]-1 and 0 <= v <= IMAGE_SIZE[1]-1
             entry['in_frame'] = bool(inside)
             if inside:
                 entry['pixel'] = [round(u, 1), round(v, 1)]
@@ -136,8 +168,8 @@ class VisionCheckSimple(VisionCommander):
 def make_commander(spec, config, make, task):
     """Built by serve_oracle.py for a commander of kind 'ladder' whose file is this one: ``arm`` 'vision' (the cell)
     or 'vision_check' (no model), ``vlm`` = the model's entry (codex_gpt), ``reference`` = the fixed script's."""
-    if task != 'simple_carry':
-        raise ValueError('built for SIMPLE simple_carry only')
+    if task not in ('simple_carry', 'simple_xmove_pick', 'simple_bend_pick', 'simple_xmove_bend_pick'):
+        raise ValueError(f'built for SIMPLE tasks only, not {task}')
     commanders = config['commanders']
     vspec = commanders[spec['vlm']]
     frozen = simple_facts(neutral(load_prompt(Path(vspec['_dir'])/vspec['page'])))
@@ -147,4 +179,4 @@ def make_commander(spec, config, make, task):
     if spec['arm'] != 'vision':
         raise ValueError(spec['arm'])
     vlm = make(vspec)
-    return VisionCommander(vlm.backend, vlm.limits, frozen, '', vlm.max_tokens)
+    return VisionCommanderSimple(vlm.backend, vlm.limits, frozen, '', vlm.max_tokens)

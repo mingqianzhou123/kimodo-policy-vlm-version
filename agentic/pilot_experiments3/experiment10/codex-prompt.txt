@@ -2,10 +2,12 @@
 # exp5_vision.vision_template from the frozen experiment3/vlm-config.md prompt (c7dfe88) with one sentence replaced
 # (exp10_codex.neutral: the two-hands grip sentence -> experiment 3-6's neutral sentence, as its vlm-config-p2.md, block sha256
 # 9553c467...) and, by exp10_codex.simple_facts, the robot facts that do not hold on SIMPLE set to what was measured there
-# (standing pelvis 0.75 m, shoulders 0.15 m to the side, arm reach 0.4 m to the wrist): experiment 5's vision template
+# (standing pelvis 0.75 m, shoulders 0.15 m to the side, arm reach 0.4 m to the wrist), and by exp10_codex.simple_size the image
+# size (640 x 360, Isaac's head camera; coordinator 2026-12-12): experiment 5's vision template
 # (experiment5/vision-prompt.txt) with only these sentences replaced; test_exp10.py checks this file matches. Per call, {task} is SIMPLE's own
 # instruction, verbatim, with nothing after it:
 #   pick up the cracker box from table1,locomotion to table2,and place  on table2.
+# (the pick tasks: their own instruction, verbatim, exp10_harness.json)
 # and {observation} the robot's own state (no objects), camera, measurements, budget.measures_left; {error} the refusal note.
 
 You control a Unitree G1 humanoid robot in a physics simulator, one body command at a time.
@@ -25,7 +27,7 @@ FRAMES AND UNITS
 - The robot's facing direction is heading_deg in the observation; "palm" is the direction a palm faces, "fingers" the direction the straight fingers point.
 
 THE CAMERA
-- The image is from the camera in the robot's head, 640 x 480 pixels. A pixel is [u, v]: u from 0 at the left edge to 639 at the right, v from 0 at the top to 479 at the bottom.
+- The image is from the camera in the robot's head, 640 x 360 pixels. A pixel is [u, v]: u from 0 at the left edge to 639 at the right, v from 0 at the top to 359 at the bottom.
 - The observation's "camera" gives, at the moment of the image: the camera's position in the world frame, the world directions of the image's right (+u), down (+v) and forward (viewing) axes, and the intrinsics fx, fy, cx, cy in pixels: a point at distance d along the forward axis, x along the right axis and y along the down axis appears at u = cx + fx*x/d, v = cy + fy*y/d.
 - No positions of objects are given. To find where something is, reply with a measure request (below) naming up to 8 pixels of the current image. The camera's depth gives the distance at each of them and the system turns it into a world point, from the depth and the camera's pose only. The results appear in the next observation under "measurements" (the most recent 8), each with the time (time_s) and the model call (call) it was measured at; a pixel with no depth gives null. A measurement is where that surface was at that moment: after the box or the hands have moved, older measurements of them are no longer valid.
 - A measure request is not a body command and does not count toward the commands. At most 3 can come in a row (the 4th reply must be a body command) and at most 30 in the episode (budget.measures_left).

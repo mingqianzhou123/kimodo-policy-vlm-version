@@ -38,7 +38,11 @@ that must see for itself; the poses still go to the step log.
 
 Capture (``vision``): MuJoCo's own render of SIMPLE's head camera (``head_stereo_left``, on the torso link), RGB and
 depth, ``--capture-size`` pixels, with the intrinsics and the camera pose (ROS optical convention, as Arena's
-captures). Isaac-rendered images are not used here.
+captures). With ``--isaac`` (the model cell, 2026-12-12): the colour image is Isaac's render of the same camera
+(SIMPLE's ``mujoco_isaac`` mode, physics in MuJoCo; Isaac syncs and renders only at a capture), 640 x 360 with Isaac's
+intrinsics, and MuJoCo renders the depth at the same size from Isaac's camera position (SIMPLE's USD robot mounts the
+camera 1 cm lower than its MJCF; at the first capture MuJoCo's camera is moved there, a render-only setting); the
+reported pose is that one.
 
 Other SIMPLE tasks (``--env-id``, 2026-12-12): the three pick tasks (``G1WholebodyXMovePickTeleop-v0``, ...) run through
 the same loop; there is no basket, so ``scene_truth`` has only the cracker box. Their official limit is the task's
@@ -144,9 +148,10 @@ def main():
     p.add_argument('--max-steps', type=int, default=None, help="default: the task's official limit (1200 for the carry)")
     p.add_argument('--truth', choices=['commander', 'log'], default='commander')
     p.add_argument('--camera', default='head_stereo_left')
-    p.add_argument('--capture-size', type=int, nargs=2, default=[640, 480], metavar=('W', 'H'))
+    p.add_argument('--capture-size', type=int, nargs=2, default=[640, 360], metavar=('W', 'H'))
+    p.add_argument('--isaac', action='store_true', help='colour from Isaac (OMNI_KIT_ACCEPT_EULA, KVLA_RENDER_GPU)')
     a = p.parse_args()
-    if 'isaacsim' in sys.modules:
+    if 'isaacsim' in sys.modules and not a.isaac:
         raise SystemExit('Isaac Sim is imported')
     os.environ.setdefault('MUJOCO_GL', 'egl')
 
@@ -155,6 +160,16 @@ def main():
     import simple.envs  # noqa: F401
     from simple.core.action import ActionCmd
 
+    if a.isaac:
+        # Kit renders on the Vulkan device it picks, whatever CUDA_VISIBLE_DEVICES says: pin the physical card
+        import simple.engines.isaac_app as isaac_app
+        create = isaac_app.create_simulation_app
+
+        def pinned(simulation_app, **kw):
+            def make_app(app_cfg):
+                return simulation_app({**app_cfg, 'active_gpu': int(os.environ['KVLA_RENDER_GPU']), 'multi_gpu': False})
+            return create(make_app, **kw)
+        isaac_app.create_simulation_app = pinned
     cfg = sh.sonic_config()
     if a.demo_dir:
         from simple.cli.render_decoupled_wbc import _load_episode_configs
@@ -165,9 +180,12 @@ def main():
         fps = sh.RATE
     else:
         conf, fps = sh.load_episode(a.data_dir, a.episode)
-    env = gym.make(a.env_id, sim_mode='mujoco', render_hz=fps, headless=True, sonic_config=cfg)
+    env = gym.make(a.env_id, sim_mode='mujoco_isaac' if a.isaac else 'mujoco', render_hz=fps, headless=True,
+                   sonic_config=cfg)
     raw = env.unwrapped
     raw.reset(options={'state_dict': conf})
+    if a.isaac:
+        raw.render_isaac = False                # step MuJoCo only; Isaac syncs and renders at a capture
     official_steps = OFFICIAL_STEPS if a.env_id == sh.ENV_ID else int(raw.task.metadata['max_episode_steps'])
     if a.max_steps is None:
         a.max_steps = official_steps
@@ -237,20 +255,38 @@ def main():
     run = a.run
     (run/'loop').mkdir(parents=True, exist_ok=True)
     captures = []
+    cam_shift = {}
 
     def capture(now):
         nonlocal renderer
         width, height = a.capture_size
         if renderer is None:
             renderer = mujoco.Renderer(m, height, width)
-        renderer.update_scene(d, camera=camera_id)
-        rgb = renderer.render().copy()
+        if a.isaac:
+            raw.isaac.step(raw.mujoco)
+            rgb = np.asarray(raw.isaac.render()[a.camera])[..., :3].copy()
+            if rgb.shape[:2] != (height, width):
+                raise ValueError(f'Isaac image {rgb.shape[:2]} is not {height} x {width}')
+            if 'shift' not in cam_shift:
+                isaac_cam = raw.isaac.cameras[a.camera]
+                position, _ = isaac_cam.get_world_pose(camera_axes='ros')
+                mujoco.mj_forward(m, d)
+                torso = d.xmat[m.cam_bodyid[camera_id]].reshape(3, 3)
+                cam_shift['shift'] = (torso.T @ (np.asarray(position, float)-d.cam_xpos[camera_id])).tolist()
+                cam_shift['isaac_K'] = np.asarray(isaac_cam.get_intrinsics_matrix(), float).tolist()
+                m.cam_pos[camera_id] += np.asarray(cam_shift['shift'])
+                mujoco.mj_forward(m, d)
+        else:
+            renderer.update_scene(d, camera=camera_id)
+            rgb = renderer.render().copy()
         renderer.enable_depth_rendering()
         renderer.update_scene(d, camera=camera_id)
         depth = renderer.render().astype(np.float32).copy()
         renderer.disable_depth_rendering()
         f = 0.5*height/np.tan(np.radians(m.cam_fovy[camera_id])/2)
         K = np.array([[f, 0, width/2], [0, f, height/2], [0, 0, 1.]])
+        if a.isaac and not np.allclose(K, cam_shift['isaac_K'], atol=0.05):
+            raise ValueError(f"intrinsics differ from Isaac's: {K.tolist()} vs {cam_shift['isaac_K']}")
         # MuJoCo cameras look along -z with y up; ROS optical: z forward, y down
         rotation = d.cam_xmat[camera_id].reshape(3, 3) @ np.diag([1., -1., -1.])
         path = run/'loop'/f'capture-{len(captures):03d}.npz'
@@ -259,7 +295,8 @@ def main():
         # spawn); here the simulator's camera pose at this instant, the same values
         np.savez_compressed(path, rgb=rgb, depth=depth, K=K, camera_position=position, camera_rotation=rotation,
                             camera_position_live=position, camera_rotation_live=rotation, time=now, camera_name=a.camera,
-                            camera_convention='ros_optical', renderer='mujoco')
+                            camera_convention='ros_optical',
+                            renderer='isaac rgb, mujoco depth' if a.isaac else 'mujoco')
         captures.append(str(path))
         return {'capture_path': str(path), 'time': now, 'camera_name': a.camera}
 
@@ -364,7 +401,8 @@ def main():
            'commands_started': sum(1 for line in commands.open() if '"kind": "start"' in line) if commands.exists() else None,
            'requests': requests, 'wall_s_per_control_step': float(np.mean(timing)),
            'wall_s_waiting_on_loop_total': float(np.sum(waits)), 'captures': len(captures),
-           'grips': {k: v.tolist() for k, v in grips.items()}, 'isaacsim_imported': 'isaacsim' in sys.modules}
+           'grips': {k: v.tolist() for k, v in grips.items()}, 'isaacsim_imported': 'isaacsim' in sys.modules,
+           'isaac_camera_shift_in_torso_m': cam_shift.get('shift'), 'isaac_K': cam_shift.get('isaac_K')}
     (run/'bridge-summary.json').write_text(json.dumps(out, indent=1))
     print(json.dumps(out), flush=True)
     env.close()

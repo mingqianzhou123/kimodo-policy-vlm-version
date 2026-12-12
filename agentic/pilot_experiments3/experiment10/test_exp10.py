@@ -15,16 +15,16 @@ def test_prompt_file_matches_the_template():
     from exp5_vision import vision_template
     from kimodo_vla.agent.commander import load_prompt
     sys.path.insert(0, str(HERE))
-    from exp10_codex import FACTS, NEUTRAL, TWO_HANDS, neutral, simple_facts
+    from exp10_codex import FACTS, NEUTRAL, SIZE, TWO_HANDS, neutral, simple_facts, simple_size
     text = (HERE/'codex-prompt.txt').read_text()
     body = text[text.index('\n\n')+2:]
     frozen = load_prompt(HERE.parents[1]/'pilot_experiments2'/'experiment3'/'vlm-config.md')
-    assert body == vision_template(simple_facts(neutral(frozen)))
+    assert body == simple_size(vision_template(simple_facts(neutral(frozen))))
     # = experiment 5's vision template with only the grip sentence and the SIMPLE fact sentences replaced
     e5 = (HERE.parents[1]/'pilot_experiments2'/'experiment5'/'vision-prompt.txt').read_text()
     e5 = e5[e5.index('\n\n')+2:]
     expected = e5.strip().replace(TWO_HANDS, NEUTRAL)
-    for old, new in FACTS:
+    for old, new in FACTS+[SIZE]:
         expected = expected.replace(old, new)
     assert e5.strip() == vision_template(frozen).strip() and body.strip() == expected
 
@@ -56,3 +56,19 @@ def test_measure_inverts_project():
     depth = np.full((480, 640), z)
     p, d = measure(depth, K, R, t, u, v)
     assert np.allclose(p, point, atol=1e-6) and abs(d-z) < 1e-9
+
+
+def test_image_size_is_isaacs():
+    """The prompt says 640 x 360 and the measure request accepts exactly that range (SIMPLE's Isaac head camera)."""
+    sys.path.insert(0, str(HERE))
+    import exp5_vision
+    from exp10_codex import IMAGE_SIZE, use_simple_image_size
+    text = (HERE/'codex-prompt.txt').read_text()
+    assert '640 x 360 pixels' in text and 'to 359 at the bottom' in text and '480' not in text and '479' not in text
+    saved = exp5_vision.WIDTH, exp5_vision.HEIGHT
+    try:
+        use_simple_image_size()
+        assert (exp5_vision.WIDTH, exp5_vision.HEIGHT) == IMAGE_SIZE == (640, 360)
+        assert exp5_vision.camera_block(np.eye(3), np.eye(3), np.zeros(3))['image_size'] == [640, 360]
+    finally:
+        exp5_vision.WIDTH, exp5_vision.HEIGHT = saved
