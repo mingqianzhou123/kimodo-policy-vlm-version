@@ -573,3 +573,33 @@ Codex 只回文字，深度图不直接给它看，照实验 5 的测距：
 - 左手不提示；不加握法、篮子、时限。
 - Isaac 要用户本人回话后才测。
 - 冒烟的四个条件照旧。
+
+### 总控 12-12 的答复：提示词写定；这三个数怎么量的
+
+总控回复：31737e4 这一版提示词可以，三句事实照改的留着（“属实比和实验 5 逐字相同更要紧”）。提示词到此写定，之后不再改字。这一格和实验 5 自己看那一格只差四句：握法一句、尺寸三句。冒烟和正式 40 个在 Isaac 测通、两图对齐核对过以后直接做，开跑时报开跑时间、并行数和预计跑完时间。
+
+**这三个数怎么量的**（程序 `fact_geometry.py`，在开发机上跑，只用 MuJoCo，不起 Isaac；d32e2d1 在开发机上重跑，结果和上表一字不差）
+
+- **用的模型**：SIMPLE 环境自己搭出来的 MjModel。
+  - 环境 `simple/G1WholebodyLocomotionPickBetweenTablesTeleop-v0`，`sim_mode='mujoco'`，SONIC 配置；
+  - 用评测第 0 级第 0 回合的初始状态 reset；
+  - 机器人类是 SIMPLE 的 `g1_sonic`（`src/simple/robots/g1_sonic.py` 的 `G1Sonic`），模型文件是 SIMPLE 资产里的 `robots/g1_sonic/g1_29dof_with_hand.xml`。
+- **站立骨盆高**：reset 时 `pelvis` 刚体原点的高度，0.747 m。
+  - 另两处读数一致：桥跑的 40 个评测回合开头 0.2–0.6 s 都是 0.745–0.746 m；`fact_probe` 走完站着 0.743–0.747 m；
+  - 发 `pelvis_height 0.79` 时才到 0.789 m。
+- **肩的位置**：在 reset 姿态，把 `left/right_shoulder_pitch_link` 和 `left/right_shoulder_roll_link` 两个刚体的原点（就是这两个关节所在的位置）换到骨盆坐标系（前、左、上）。
+  - 肩前后摆的轴在骨盆上方 0.29 m、离中线 0.097–0.103 m；
+  - 肩侧摆的轴在骨盆上方 0.29 m、离中线 0.137–0.144 m。
+- **手臂够多远**：只动右臂。
+  - 肩的三个关节（pitch、roll、yaw）和腕的三个关节都设为 0，肘关节在它的整个活动范围里取 80 个角度，找肩到腕距离最远的姿态（肘 1.42 rad）；
+  - 从 `right_shoulder_pitch_link` 原点量：
+    - 到 `right_wrist_yaw_link` 原点 0.375 m；
+    - 到掌心点 0.466 m（腕原点加上腕坐标系里的 (0.090, −0.017, 0)，即 `hitch_server` 用的 Dex3 掌心偏移）；
+    - 到右手任意零件外包盒最远的角 0.594 m。
+  - “手腕”指 `*_wrist_yaw_link` 原点：桥（`simple_bridge.py` 第 187、273 行）把它作为手腕位置报给循环，`hand_pose` 指令的 position 也是移动这个点（提示词写的是 “move one or both wrists”）。
+- **身高**：reset 时，机器人所有零件外包盒最高的角，1.284 m。
+- **和 HITCH 规划器用的 G1 模型比**（`kvla-cache/sources/HITCH-275afdf/assets/g1/g1.xml`）：
+  - 两边都有的 29 个刚体（除骨盆和手）的相对位置最大差 0.019 m（`torso_link`），朝向没有差别；
+  - 两边都有的 30 个关节，活动范围完全一样。
+
+“在 Arena 上同样不准”这个说法，依据只有两条：一是这个模型对比；二是 Arena 和这里用的是同一套规划器代码（`kimodo_vla/agent/kinematic.py`），`hand_pose` 移动的都是手腕。我没有在 Arena 上量过，也没动 Arena 那边任何东西；要确认，得在 Arena 的机器人模型上照上面的方法量一次。
