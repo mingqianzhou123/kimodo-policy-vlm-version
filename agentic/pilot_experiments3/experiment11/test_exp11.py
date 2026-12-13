@@ -23,39 +23,52 @@ REACH = {'index': 4, 'type': 'hand_pose', 'wrist_targets': {'left': [.4, .2, .9]
 
 
 # ---- stop on contact --------------------------------------------------------------------------------------------
+def armed(guard, t=0.):
+    """Open hands touching nothing long enough to be armed (0.2 s at 50 Hz, plus one step for an opening)."""
+    for k in range(guard.rearm_steps+1):
+        guard.observe(t+.02*k, None, [False, False], [0., 0.], np.zeros(29))
+    assert guard.armed == {'left': True, 'right': True}
+    return t+.02*(guard.rearm_steps+1)
+
+
 def test_guard_stops_only_the_open_hand_that_presses(tmp_path):
     guard = ContactGuard(3., log_path=tmp_path/'g.jsonl')
+    t = armed(guard)
     planned = np.linspace(-1, 1, 29)
     measured = np.full(29, .5)
-    # below the threshold: nothing
-    assert guard.observe(1., REACH, [False, False], [2.9, 0.], measured) == []
+    # below the touch line and the threshold: nothing
+    assert guard.observe(t, REACH, [False, False], [.04, 0.], measured) == []
     assert np.array_equal(guard.apply(REACH, planned), planned)
-    # the right hand presses: only its arm is held at the measured joints; the left goes on with the plan
-    stops = guard.observe(1.02, REACH, [False, False], [0., 3.5], measured, wrists=[[.3, .2, .9], [.35, -.2, .9]])
+    # the right hand runs into something: only its arm is held at the measured joints; the left goes on with the plan
+    stops = guard.observe(t+.02, REACH, [False, False], [0., 3.5], measured, wrists=[[.3, .2, .9], [.35, -.2, .9]])
     assert [s['side'] for s in stops] == ['right'] and stops[0]['to_target_m'] == pytest.approx(.05)
     out = guard.apply(REACH, planned)
     assert np.allclose(out[RIGHT], .5) and np.array_equal(out[LEFT], planned[LEFT])
     others = [i for i in range(29) if i not in RIGHT]
     assert np.array_equal(out[others], planned[others])
     # the held values do not follow later measurements
-    guard.observe(1.04, REACH, [False, False], [0., 9.], np.full(29, -.3))
+    guard.observe(t+.04, REACH, [False, False], [0., 9.], np.full(29, -.3))
     assert np.allclose(guard.apply(REACH, planned)[RIGHT], .5)
-    assert [json.loads(x)['side'] for x in (tmp_path/'g.jsonl').read_text().splitlines()] == ['right']
+    assert [json.loads(x)['event'] for x in (tmp_path/'g.jsonl').read_text().splitlines()] == \
+        ['rearmed', 'rearmed', 'stop', 'disarmed']
 
 
 def test_guard_ignores_closed_hands_and_other_commands():
     guard = ContactGuard(3.)
+    t = armed(guard)
     q = np.zeros(29)
-    assert guard.observe(1., REACH, [True, True], [50., 50.], q) == []           # closed hands are never stopped
+    assert guard.observe(t, REACH, [True, True], [50., 50.], q) == []           # closed hands are never stopped
+    t = armed(guard, t+1.)
     for other in ({'index': 4, 'type': 'hand', 'wrist_targets': {}}, None):
-        assert guard.observe(1., other, [False, False], [50., 50.], q) == []   # only during a hand_pose
+        assert guard.observe(t, other, [False, False], [50., 50.], q) == []   # only during a hand_pose
     assert guard.stopped == []
 
 
 def test_guard_ends_with_its_command():
     guard = ContactGuard(3.)
+    t = armed(guard)
     planned, measured = np.zeros(29), np.ones(29)
-    guard.observe(1., REACH, [False, False], [5., 0.], measured)
+    guard.observe(t, REACH, [False, False], [5., 0.], measured)
     assert np.allclose(guard.apply(REACH, planned)[LEFT], 1.)
     # the next command (a close) plays its own rows; a later hand_pose starts with both arms free
     assert np.array_equal(guard.apply({'index': 5, 'type': 'hand'}, planned), planned)
@@ -65,7 +78,8 @@ def test_guard_ends_with_its_command():
 
 def test_guard_holds_frames_already_decoded():
     guard = ContactGuard(3.)
-    guard.observe(1., REACH, [False, False], [0., 4.], np.full(29, .7))
+    t = armed(guard)
+    guard.observe(t, REACH, [False, False], [0., 4.], np.full(29, .7))
     frames = [np.zeros(29), np.zeros(29)]
     guard.hold_frames(['right'], frames, G1_JOINT_NAMES)
     assert all(np.allclose(f[RIGHT], .7) and np.allclose(f[LEFT], 0.) for f in frames)
@@ -76,40 +90,59 @@ def test_guard_holds_frames_already_decoded():
     assert all(frame[order.index(n)] == pytest.approx(.7) for n in ARM_JOINT_NAMES['right'])
 
 
-def test_guard_rearms_after_an_opened_hand_touches_nothing_for_0_2_s(tmp_path):
+def test_guard_is_armed_only_after_0_2_s_touching_nothing(tmp_path):
     guard = ContactGuard(1., log_path=tmp_path/'g.jsonl', dt=.02)
     assert guard.rearm_steps == 10
     q = np.zeros(29)
-    t = iter(np.arange(0, 10, .02))
-    guard.observe(next(t), {'index': 1, 'type': 'hand'}, [False, True], [0., 3.], q)    # right holds the box
-    guard.observe(next(t), {'index': 2, 'type': 'hand'}, [False, False], [0., 3.], q)   # right opens: off
-    assert guard.disarmed['right'] and not guard.disarmed['left']
-    retract = {'index': 3, 'type': 'hand_pose', 'wrist_targets': {'right': [.2, -.2, 1.]}}
-    for _ in range(5):   # pulled back along the box: no stop
-        assert guard.observe(next(t), retract, [False, False], [0., 4.], q) == []
-    for _ in range(9):   # 9 steps clear: still off
-        assert guard.observe(next(t), retract, [False, False], [0., 0.], q) == []
-    assert guard.observe(next(t), retract, [False, False], [0., .3], q) == []           # a touch restarts the count
+    t = iter(np.arange(0, 20, .02))
+    # a fresh guard is not armed: no history of 0.2 s clear yet
+    assert guard.observe(next(t), REACH, [False, False], [0., 5.], q) == []
+    # a hand already pressing on something when a command starts: not stopped, however long it presses
+    lean = {'index': 7, 'type': 'hand_pose', 'wrist_targets': {'right': [.3, -.2, .7]}}
+    for _ in range(30):
+        assert guard.observe(next(t), lean, [False, False], [0., 11.], q) == []
+    # 9 steps clear: still not armed; a light touch restarts the count; 10 clear steps arm it
+    for _ in range(9):
+        guard.observe(next(t), lean, [False, False], [0., 0.], q)
+    assert not guard.armed['right']
+    guard.observe(next(t), lean, [False, False], [0., .3], q)
     for _ in range(10):
-        guard.observe(next(t), retract, [False, False], [0., 0.], q)
-    assert not guard.disarmed['right']                                                    # 10 steps clear: back on
-    assert [s['side'] for s in guard.observe(next(t), retract, [False, False], [0., 2.], q)] == ['right']
-    # the left hand, never closed, was armed throughout
-    reach = {'index': 4, 'type': 'hand_pose', 'wrist_targets': {'left': [.4, .2, .9]}}
+        guard.observe(next(t), lean, [False, False], [0., 0.], q)
+    assert guard.armed['right']
+    # armed: the step it runs into something stops it (the check uses the state from before the step)
+    assert [s['side'] for s in guard.observe(next(t), lean, [False, False], [0., 2.], q)] == ['right']
+    assert not guard.armed['right']
+    # stopped and still touching: the commander's next hand_pose is not stopped (it can push on)
+    push = {'index': 8, 'type': 'hand_pose', 'wrist_targets': {'right': [.35, -.2, .7]}}
+    assert guard.observe(next(t), push, [False, False], [0., 6.], q) == [] and guard.stopped == []
+    # a hand closed on the box and then opened: off until 0.2 s clear (the carry script's retract)
+    for _ in range(10):
+        guard.observe(next(t), None, [False, True], [0., 0.], q)       # closed in the air: counts as clear
+    assert guard.armed['right']
+    guard.observe(next(t), {'index': 9, 'type': 'hand'}, [False, False], [0., 0.], q)   # opened: disarmed
+    assert not guard.armed['right']
+    retract = {'index': 10, 'type': 'hand_pose', 'wrist_targets': {'right': [.2, -.2, 1.]}}
+    for _ in range(5):
+        assert guard.observe(next(t), retract, [False, False], [0., 4.], q) == []
+    # the left hand, never touching, armed since step 10: stopped when it runs into something
+    reach = {'index': 11, 'type': 'hand_pose', 'wrist_targets': {'left': [.4, .2, .9]}}
     assert [s['side'] for s in guard.observe(next(t), reach, [False, False], [2., 0.], q)] == ['left']
     log = [json.loads(x) for x in (tmp_path/'g.jsonl').read_text().splitlines()]
-    assert [e['event'] for e in log] == ['disarmed', 'rearmed', 'stop', 'stop']
-    assert log[1]['steps'] == 10 and len(guard.events) == 2
+    assert [(e['event'], e['side'], e.get('why')) for e in log] == [
+        ('rearmed', 'left', None), ('rearmed', 'right', None), ('stop', 'right', None), ('disarmed', 'right', 'touching'),
+        ('rearmed', 'right', None), ('disarmed', 'right', 'opened'), ('stop', 'left', None), ('disarmed', 'left', 'touching')]
+    assert log[0]['steps'] == 10 and len(guard.events) == 2
 
 
 def test_guard_logs_how_far_the_hand_came_from_the_command_start():
     guard = ContactGuard(1.)
+    t = armed(guard)
     q = np.zeros(29)
-    guard.observe(1., REACH, [False, False], [0., 0.], q, wrists=[[.3, .2, .9], [.3, -.2, .9]])
-    stop = guard.observe(1.02, REACH, [False, False], [0., 2.], q, wrists=[[.3, .2, .9], [.305, -.2, .9]])[0]
+    guard.observe(t, REACH, [False, False], [0., 0.], q, wrists=[[.3, .2, .9], [.3, -.2, .9]])
+    stop = guard.observe(t+.02, REACH, [False, False], [0., 2.], q, wrists=[[.3, .2, .9], [.305, -.2, .9]])[0]
     assert stop['from_start_m'] == pytest.approx(.005) and stop['event'] == 'stop'
-    guard.observe(1.04, {**REACH, 'index': 5}, [False, False], [0., 0.], q, wrists=[[.3, .2, .9], [.5, -.2, .9]])
-    stop = guard.observe(1.06, {**REACH, 'index': 5}, [False, False], [2., 0.], q, wrists=[[.32, .2, .9], [.5, -.2, .9]])[0]
+    guard.observe(t+.04, {**REACH, 'index': 5}, [False, False], [0., 0.], q, wrists=[[.3, .2, .9], [.5, -.2, .9]])
+    stop = guard.observe(t+.06, {**REACH, 'index': 5}, [False, False], [2., 0.], q, wrists=[[.32, .2, .9], [.5, -.2, .9]])[0]
     assert stop['from_start_m'] == pytest.approx(.02)
 
 

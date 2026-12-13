@@ -10,12 +10,18 @@ the stopped one, so the next command plans from where the arm stopped. Each stop
 force, how far the wrist still was from its target and how far it had come from where it was at the command's first
 control step.
 
-Re-arming (added 2026-12-13 by the coordinator after the carry script failed 5/10 development scenes with the guard on;
-no evaluation episode had been run with it): when a hand goes from closed to open, its guard is off; it comes back on
-once that hand has touched nothing but the robot (force below ``TOUCH_N``) for ``rearm_s`` = 0.2 s of consecutive
-control steps (``rearm_steps`` = round(0.2 / dt): 10 steps at 50 Hz). The rule is meant for a hand pushing on into
-something while it reaches, not for a hand drawn back after letting go. Disarming and re-arming are logged too
-(``event``: ``disarmed`` / ``rearmed``; a stop has ``event`` ``stop``).
+Armed only after 0.2 s clear (the coordinator's rule of 2026-12-13, in two steps): a hand's guard is ARMED only once
+that hand has touched nothing but the robot (force below ``TOUCH_N``) for ``rearm_s`` = 0.2 s of consecutive control
+steps (``rearm_steps`` = round(0.2 / dt): 10 steps at 50 Hz); any touch, and a hand going from closed to open, disarms
+it and restarts the count. Only an armed hand is stopped, so the guard catches a hand that runs into something NEW
+during a command, never one already touching or pressing on something when a command starts (also not right after
+being stopped, or right after letting go). Consequence: after a stop, a further hand_pose from the commander is not
+stopped while that hand still touches: the rule blocks the first run-in, not a commander who insists on pushing.
+History: first (905f951, after the carry script failed 5/10 development scenes with the guard on) only the opening
+disarmed; then (after the open-loop replays of the evaluation episodes counted 70 of BendPick's 125 stops at the very
+first step of a command, 6e74c92, before any closed-loop model episode had a result) every touch. The stop check uses
+the armed state from before the step, so the step on which an armed hand first hits something still stops it.
+Logged: ``event`` ``disarmed`` (with ``why``: touching / opened) and ``rearmed``; a stop has ``event`` ``stop``.
 
 The force: per link of the hand (the subtree of ``<side>_wrist_yaw_link``), the vector sum of the contact forces from
 everything that is not the robot; the norms are summed over the links (Arena's contact sensor gives the same per-link
@@ -44,7 +50,7 @@ ARM_JOINT_NAMES = {side: tuple(f'{side}_{j}_joint' for j in ('shoulder_pitch', '
                                                               'wrist_roll', 'wrist_pitch', 'wrist_yaw'))
                    for side in SIDES}
 TOUCH_N = .05             # a hand touches an object at this force or more (the grasp judge's hand_force_n)
-REARM_S = .2              # an opened hand's guard comes back after this long touching nothing
+REARM_S = .2              # a hand's guard is armed only after this long touching nothing
 GRIP_INWARD_M = .035      # exp3_scripted: grasp squeeze_m 0.025 (configs/grasp-loop.json) + hold_extra_m 0.01
 REWRITE_SPREAD_M = .02
 REWRITE_TURN_DEG = 20.    # only for the log: an orientation asked for this far from the measured one is "a turn"
@@ -66,7 +72,7 @@ class ContactGuard:
         self.command, self.frozen, self.events, self.start = None, {}, [], None
         self.rearm_steps = max(1, int(round(rearm_s/dt)))
         self.was_closed = {side: None for side in SIDES}
-        self.disarmed = {side: False for side in SIDES}
+        self.armed = {side: False for side in SIDES}
         self.clear = {side: 0 for side in SIDES}
         self.arming = []
 
@@ -84,18 +90,22 @@ class ContactGuard:
                 for e in events:
                     f.write(json.dumps(e)+'\n')
 
-    def _rearm(self, time, closed, forces):
-        """A hand just opened: its guard is off. Back on after ``rearm_steps`` steps in a row touching nothing."""
+    def _arming(self, time, closed, forces):
+        """Armed after ``rearm_steps`` control steps in a row touching nothing; a touch or an opening disarms."""
         events = []
         for i, side in enumerate(SIDES):
             c = bool(closed[i])
-            if self.was_closed[side] and not c:
-                self.disarmed[side], self.clear[side] = True, 0
-                events.append({'event': 'disarmed', 'time': float(time), 'side': side})
-            elif self.disarmed[side] and not c:
-                self.clear[side] = 0 if forces[i] >= TOUCH_N else self.clear[side]+1
-                if self.clear[side] >= self.rearm_steps:
-                    self.disarmed[side] = False
+            opened = bool(self.was_closed[side]) and not c
+            if forces[i] >= TOUCH_N or opened:
+                self.clear[side] = 0
+                if self.armed[side]:
+                    self.armed[side] = False
+                    events.append({'event': 'disarmed', 'time': float(time), 'side': side,
+                                   'why': 'opened' if opened else 'touching', 'force_n': float(forces[i])})
+            else:
+                self.clear[side] += 1
+                if not self.armed[side] and self.clear[side] >= self.rearm_steps:
+                    self.armed[side] = True
                     events.append({'event': 'rearmed', 'time': float(time), 'side': side, 'steps': self.rearm_steps})
             self.was_closed[side] = c
         self.arming.extend(events)
@@ -112,18 +122,20 @@ class ContactGuard:
 
     def observe(self, time, active, closed, forces, measured_joints, wrists=None):
         """After a control step: stop each open hand of the running hand_pose that presses harder than the
-        threshold. Called after every control step, whatever runs (the re-arming follows the hands throughout).
+        threshold. Called after every control step, whatever runs (the arming follows the hands throughout).
         Returns the new stops (dicts)."""
-        self._rearm(time, closed, forces)
-        if not self._sync(active):
-            return []
+        new = self._stops(time, active, closed, forces, measured_joints, wrists) if self._sync(active) else []
+        self._arming(time, closed, forces)   # after the check: this step's touch counts from the next step
+        return new
+
+    def _stops(self, time, active, closed, forces, measured_joints, wrists):
         if self.start is None and wrists is not None:
             self.start = np.asarray(wrists, dtype=float).copy()
         new = []
         measured_joints = np.asarray(measured_joints, dtype=float)
         targets = active.get('wrist_targets') or {}
         for i, side in enumerate(SIDES):
-            if closed[i] or self.disarmed[side] or side in self.frozen or not forces[i] > self.threshold:
+            if closed[i] or not self.armed[side] or side in self.frozen or not forces[i] > self.threshold:
                 continue
             self.frozen[side] = measured_joints[self.index[side]].copy()
             event = {'event': 'stop', 'time': float(time), 'command': active.get('index'), 'side': side,
