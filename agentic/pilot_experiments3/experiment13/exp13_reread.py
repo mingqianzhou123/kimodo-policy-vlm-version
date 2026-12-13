@@ -269,6 +269,51 @@ def simple_row(run, bounds):
     return row
 
 
+# ---- step 4: replay shortlist (a list only; nothing is copied anywhere) -------------------------
+def replay_key(r):
+    """The quantity a category is ordered by: seconds from the end of the first lift to the first release under A
+    (released episodes), else the episode's length."""
+    rel = r['A']['releases']
+    if rel and rel[0].get('after_first_lift_end_s') is not None:
+        return float(rel[0]['after_first_lift_end_s'])
+    return float(r['end_time'])
+
+
+def shortlist(cells, roots):
+    """Rule (README step 4): per cell, failures grouped by direct cause v2 under A; per group the typical episode
+    (its key nearest the group's median) and, with >= 2 in the group, the anomalous one (farthest from the median);
+    plus every failure whose direct cause differs between A and B2 (where the two rules part); the cell's first
+    success as a control. Each pick is shown with its video files (count, bytes)."""
+    out, total_n, total_b = [], 0, 0
+    for name, rows in cells.items():
+        root = Path(roots[name])
+        fails = [r for r in rows if not r['success']['cut']]
+        groups = {}
+        for r in fails:
+            groups.setdefault(r['A']['cause_v2'], []).append(r)
+        picks = []
+        for cause, rs in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+            med = float(np.median([replay_key(r) for r in rs]))
+            order = sorted(rs, key=lambda r: abs(replay_key(r)-med))
+            picks.append((order[0], f'{cause}（{len(rs)} 个）典型'))
+            if len(rs) >= 2:
+                picks.append((order[-1], f'{cause}（{len(rs)} 个）反常'))
+        for r in fails:
+            if 'B2' in r and r['B2']['cause_v2'] != r['A']['cause_v2'] and r not in [p[0] for p in picks]:
+                picks.append((r, f'A / B2 直接原因不同：{r["A"]["cause_v2"]} / {r["B2"]["cause_v2"]}'))
+        ok = [r for r in rows if r['success']['cut']]
+        if ok:
+            picks.append((ok[0], '成功对照'))
+        for r, why in picks:
+            vids = sorted(Path(root, r['run']).glob('videos/*.mp4')) if (root/r['run']).is_dir() else []
+            size = sum(v.stat().st_size for v in vids)
+            total_n += len(vids)
+            total_b += size
+            out.append(f'| {name} | {r["ep"]} | {why} | {replay_key(r):.2f} | {len(vids)} | {size/1e6:.1f} MB |')
+    head = ['| 格 | 回合 | 为什么挑 | 排序量（s） | 视频文件数 | 大小 |', '|---|---|---|---|---|---|']
+    return '\n'.join(head+out+[f'| 合计 | {len(out)} 个回合 | | | {total_n} | {total_b/1e6:.1f} MB |'])
+
+
 # ---- tables ------------------------------------------------------------------------------------
 def runs_of(pattern):
     return sorted(p for p in glob.glob(pattern) if Path(p, 'loop').is_dir() and EPISODE.search(Path(p).name))
@@ -440,15 +485,26 @@ def reconcile(rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('task', choices=['box', 'hammer', 'simple'])
+    ap.add_argument('task', choices=['box', 'hammer', 'simple', 'shortlist'])
+    ap.add_argument('--from-json', nargs=3, action='append', metavar=('JSON', 'CELL', 'RUNS_ROOT'),
+                    help='shortlist: a cell from an earlier output and where its run folders are')
     ap.add_argument('--bounds', help="SIMPLE carry: 3-10's eval-basket-bounds.json")
     ap.add_argument('--exp6', help="3-6's exp6_check.py (hammer)")
-    ap.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'GLOB'), required=True)
+    ap.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'GLOB'), default=[])
     ap.add_argument('--out', required=True)
     ap.add_argument('--md')
     ap.add_argument('--reconcile', action='append', default=[])
     ap.add_argument('--episodes', action='append', default=[], help='print the per-episode table for this cell')
     args = ap.parse_args()
+    if args.task == 'shortlist':
+        cells, roots = {}, {}
+        for path, cell, root in args.from_json:
+            cells[cell] = json.loads(Path(path).read_text())[cell]
+            roots[cell] = root
+        text = '## 重放挑选清单\n' + shortlist(cells, roots)
+        Path(args.out).write_text(text)
+        print(text)
+        return
     if args.task == 'box':
         tools = box_tools()
         read = lambda r: box_row(r, tools)
