@@ -7,7 +7,8 @@ episode is executing (a) the reference's first two ``hand_pose`` commands (``via
 table by design), or (b) a ``walk`` / ``turn`` command started before the first ``hand_pose``.
 Threshold = ceil(max force over all in-the-air frames, both hands, all runs) + 1 N.
 Also reported: frames where an open hand pushes on the box (``box_contact`` of that hand >= 1 N) and how many of those
-read above the threshold; and the force while the open hands go down to ``pre`` (third ``hand_pose``), listed only.
+read above the threshold; how many in-the-air frames read >= 0.05 N (the re-arm rule of 905f951 needs
+0.2 s below 0.05 N); and the force while the open hands go down to ``pre`` (third ``hand_pose``), listed only.
 
 Usage: p3e11_thr.py RUN_DIR [RUN_DIR ...]
 """
@@ -64,17 +65,18 @@ def main(runs):
                 if box_n >= 1.:
                     all_box.append(f)
                 if label in ('via', 'over', 'walk/turn'):
-                    stats.setdefault(label, [0, 0., 0])
+                    stats.setdefault(label, [0, 0., 0, 0])
                     stats[label][0] += 1
                     stats[label][1] = max(stats[label][1], f)
                     stats[label][2] += f > 0
+                    stats[label][3] += f >= .05
                     air_max = max(air_max, f)
                 elif label == 'pre':
                     pre_forces.append(f)
         per.append((Path(run).name, stats, len(steps)))
     threshold = math.ceil(air_max) + 1 if air_max > 0 else 1
     for name, stats, n in per:
-        print(name, f'steps {n}', ' | '.join(f'{k}: {v[0]} frames, max {v[1]:.3f} N, >0 in {v[2]}' for k, v in stats.items()))
+        print(name, f'steps {n}', ' | '.join(f'{k}: {v[0]} frames, max {v[1]:.3f} N, >0 in {v[2]}, >=0.05 N in {v[3]}' for k, v in stats.items()))
     print(f'AIR max over all runs and both hands: {air_max:.4f} N -> threshold ceil + 1 = {threshold} N')
     above = sum(f > threshold for f in all_box)
     print(f'OPEN HAND ON BOX (box_contact >= 1 N): {len(all_box)} frames, {above} read above {threshold} N')
