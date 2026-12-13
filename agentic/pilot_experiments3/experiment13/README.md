@@ -429,7 +429,9 @@ A、B2 不一致：cx1 第 2 秒 2 个、连续 2 s 2 个；cp2 各 1 个；参�
 | 双桌 cx1、cp2 | 13、13 | 26 | 251 MB |
 | 合计 | 77 | 77 | 704 MB |
 
-SIMPLE 的回合没有录视频，只有每次调模型时的相机画面，不在清单里。逐个列表在开发机 `_local/runs/p3e13-shortlist-plus.md`。**看重放要把视频取到 Mac，这一步等用户逐次同意，现在没取。**
+SIMPLE 的回合没有录视频，只有每次调模型时的相机画面，不在清单里。逐个列表在开发机 `_local/runs/p3e13-shortlist-plus.md`。
+
+**取到 Mac 的（用户同意记录）**：用户 12-13 23:27 前后（北京时间）在本实验的会话里回复 “Yes, fetch the 13”（回答“要不要把 vscx 那 13 个重放视频，123 MB，取到 Mac”）。范围只有 `vscx` 的 13 个回合，每个 1 个 mp4（`exp5eval-pp_box-vision_codex-vscx-<回合>/videos/*.mp4`），约 123 MB；放在 Mac 的临时文件夹 `/private/tmp/claude-501/s/975383427424/scratchpad/replays-vscx/`（不在仓库里、不进 git），从视频截的画面在它下面的 `frames/`。其余 64 个回合的视频没取。
 
 ## 新增（12-13 23:30 写定，算 `s2cx` 之前）：张手后箱子在不在层板上；摔倒的回合
 
@@ -502,6 +504,6 @@ CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 nice -n 10 $KVLA_SIM_CACHE/envs/policy/b
 ## 核对记录
 
 - 保活（`/root/bin/xiancun status`，两台都是 RUNNING，没动过）：T2M-PLUS 22:18、22:26、22:37、22:56、23:00、23:10、23:13、23:17、23:21、23:23；T2M-PLUS-2 22:16、22:27、22:40、22:56、23:23（北京时间，开发机时钟）。
-- 没有任何文件从开发机取到 Mac：读数在开发机上算，README 里的数是看开发机打印的文字抄进来的。代码是 Mac 上打包、传到开发机的（方向是 Mac → 开发机）。
+- 读数在开发机上算，README 里的数是看开发机打印的文字抄进来的；代码是 Mac 上打包、传到开发机的（方向是 Mac → 开发机）。从开发机取到 Mac 的只有用户 23:27 同意的 `vscx` 13 个重放视频（见“失败重放挑选”），别的文件没取。
 - 没调任何模型接口；没用 GPU（`CUDA_VISIBLE_DEVICES=` 空、nice 10）；只停过自己起的两个读数进程（T2M-PLUS-2 上为换修好的代码重跑）。
 - 冻结判定 `judge.py` 和 c7dfe88 的配置没改，只调用。
