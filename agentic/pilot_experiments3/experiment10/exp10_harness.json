@@ -1,0 +1,164 @@
+{
+  "_about": "Experiment 3-10 (SIMPLE cross-table carry): what the command loop runs with, read by agentic/scripts/serve_oracle.py --command-loop with --command-task simple_carry --tracker heft. The simulator side is simple_bridge.py. Budgets and limits are experiment 3's (exp3_harness.json); the planner is the kinematic one (HITCH).",
+  "tasks": {
+    "simple_carry": {
+      "task_text": "pick up the cracker box from table1,locomotion to table2,and place  on table2.",
+      "_task_text": "SIMPLE's own instruction for this task, verbatim (task.instruction, the same in all four levels of the evaluation data, meta/tasks.jsonl), without its leading space; the official baselines get this text. Until 2026-12-12 our own sentence was here (named the basket, said in front / behind); not used in any run that read it."
+    },
+    "simple_xmove_pick": {
+      "task_text": "move forward to pick up the cracker box",
+      "_task_text": "SIMPLE's own instruction for G1WholebodyXMovePickTeleop-v0, verbatim (all 40 evaluation episodes, meta/tasks.jsonl)."
+    },
+    "simple_bend_pick": {
+      "task_text": "bend the robot and pick up the cracker box",
+      "_task_text": "SIMPLE's own instruction for G1WholebodyBendPickTeleop-v0, verbatim (all 40 evaluation episodes, meta/tasks.jsonl)."
+    },
+    "simple_xmove_bend_pick": {
+      "task_text": "xmove to the table and bend to pick up the cracker box",
+      "_task_text": "SIMPLE's own instruction for G1WholebodyXMoveBendPickTeleop-v0 (deleted from the official code in eef474f; restored_tasks.py), verbatim (all 30 episodes of the old evaluation set, meta/episodes.jsonl)."
+    }
+  },
+  "budgets": {
+    "max_commands": 40,
+    "max_commander_calls": 60,
+    "max_refused_in_row": 3,
+    "max_episode_s": null,
+    "start_hold_s": 0.6,
+    "capture_hold_steps": 5
+  },
+  "limits": {
+    "walk_max_m": 2.0,
+    "walk_min_m": 0.02,
+    "turn_max_deg": 180,
+    "turn_min_deg": 2,
+    "pelvis_height_m": [
+      0.4,
+      0.8
+    ],
+    "behind_feet_m": [
+      0.0,
+      0.3
+    ],
+    "torso_pitch_deg": [
+      0,
+      45
+    ],
+    "hand_duration_s": [
+      0.5,
+      4.0
+    ],
+    "hand_default_duration_s": 1.5,
+    "workspace_radius_m": 1.2,
+    "min_palm_finger_angle_deg": 45
+  },
+  "planner": {
+    "_about": "kimodo_vla/agent/kinematic.py SETTINGS. hand_toggle_s 1.0 = simple_carry.py's --grip-s; slower_when_carrying off (simple_carry.py step 3b: HITCH's slower timing took 7.9 s for the 180 degree turn and refused the 1.4 m walk as over budget). Walks are walked off again as in experiment 3 (move_corrections 2) unless a commander sets it.",
+    "name": "hitch",
+    "hand_toggle_s": 1.0,
+    "slower_when_carrying": false,
+    "wrist_feedback": false,
+    "walk_tolerance_m": 0.08,
+    "turn_tolerance_deg": 6,
+    "move_corrections": 2
+  },
+  "commanders": {
+    "scripted_carry": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "CarryScript",
+      "planner": {
+        "move_corrections": 0
+      },
+      "_about": "simple_carry.py's fixed carry (40/40 by direct HITCH requests) as commands, from the ground-truth objects: the bridge check. No correction walks, as the direct script."
+    },
+    "scripted_carry_corrections": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "CarryScript",
+      "_about": "As scripted_carry, with the planner's correction walks (move_corrections 2, the loop's default)."
+    },
+    "codex_gpt": {
+      "kind": "vlm",
+      "limits": {
+        "_about": "Narrower than the shared limits, to what the kinematic planner carries out (2026-11-28): HITCH refused a 2.0 m straight walk (its per-request walking range is 2.0 m of footstep path, wbc/skills/walking/trajectory.py MAX_PATH_M; v1heft, three layouts), so a walk stops at 1.9 m; HITCH's pelvis height goes up to 0.79 m. The scripted commanders keep the shared limits.",
+        "walk_max_m": 1.9,
+        "pelvis_height_m": [
+          0.4,
+          0.79
+        ]
+      },
+      "planner": {
+        "name": "hitch"
+      },
+      "backend": "codex",
+      "page": "../../pilot_experiments2/experiment3/vlm-config.md",
+      "max_tokens": 400,
+      "api": {
+        "model": "gpt-6.2-astra",
+        "reasoning_effort": "medium",
+        "timeout_s": 300
+      },
+      "_about": "gpt-6.2-astra through the official Codex CLI signed in with the user's ChatGPT subscription (not the paid API; user 2026-12-09). Same prompt page (frozen c7dfe88), limits and planner as experiment 3's gpt entry; Codex adds its own instructions (about 25k input tokens per call), so this is not the bare model. Reasoning effort fixed at medium. Binary from $CODEX_BIN, sign-in from $CODEX_HOME. Copied unchanged from experiment5/exp5_harness.json (page path adjusted to this folder)."
+    },
+    "vision_codex_simple": {
+      "kind": "ladder",
+      "file": "exp10_codex.py",
+      "arm": "vision",
+      "vlm": "codex_gpt",
+      "planner": {
+        "name": "hitch"
+      },
+      "_about": "The model cell (README '第 4 步的准备'): experiment 5's vision cell on SIMPLE - gpt-6.2-astra through Codex CLI (codex_gpt), no object poses, head camera image + camera pose + intrinsics, depth through measure requests; the prompt is codex-prompt.txt; task line = SIMPLE's instruction verbatim, nothing added. The bridge runs with --truth log."
+    },
+    "vision_check_simple": {
+      "kind": "ladder",
+      "file": "exp10_codex.py",
+      "arm": "vision_check",
+      "vlm": "codex_gpt",
+      "reference": "scripted_carry",
+      "planner": {
+        "name": "hitch"
+      },
+      "_about": "Development check of the model cell, no model called: the fixed script drives (bridge --truth commander); at every capture the box's and the basket's true points are projected with the capture's camera pose and measured there, and the prompt the model would get is scanned for object-truth numbers (loop/vision_check.jsonl)."
+    },
+    "scripted_carry_slower": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "CarryScript",
+      "planner": {
+        "slower_when_carrying": true
+      },
+      "_about": "Check only: scripted_carry_corrections with HITCH's slower timing while carrying (the kinematic planner's default and experiments 3-5's setting, which this configuration's planner section turns off)."
+    },
+    "fact_probe": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "FactProbe",
+      "_about": "Check only (no model): the prompt's robot facts on SIMPLE - sideways walk with both hands open, 90 degree turn, walk with the right hand closed, then pelvis_height 0.40, 0.45, 0.79 (the prompt's range; the bridge must not stop the episode)."
+    },
+    "scripted_pick": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "PickScript",
+      "_about": "The pick tasks (2026-12-12): ground truth of the box, walk to the carry start relative to the box, then the carry script's reach, close and lift. The planner section as the model cell (correction walks on)."
+    },
+    "scripted_bend_pick_062": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "PickScript",
+      "options": {
+        "pelvis_m": 0.62
+      },
+      "_about": "Development (BendPickTeleop demos): scripted_pick with a pelvis_height 0.62 m before the reach (the box is 25 cm lower than in the carry; standing, the reach is refused as beyond the arm)."
+    },
+    "scripted_bend_pick_055": {
+      "kind": "scripted",
+      "file": "exp10_scripted.py",
+      "name": "PickScript",
+      "options": {
+        "pelvis_m": 0.55
+      },
+      "_about": "Development (BendPickTeleop demos): scripted_pick with a pelvis_height 0.55 m before the reach (the box is 25 cm lower than in the carry; standing, the reach is refused as beyond the arm)."
+    }
+  }
+}
