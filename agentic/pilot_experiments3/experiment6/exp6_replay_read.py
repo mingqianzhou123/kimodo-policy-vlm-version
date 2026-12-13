@@ -85,6 +85,8 @@ def read_run(run):
             'lift_window_m': None if lw is None else round(lw, 3),
             'commands': len(ep['commands']), 'refused': sum(1 for c in ep['commands'] if (c.get('end') or {}).get('status') == 'planner_refused'),
             'guard_on': any('guard_stopped' in s for s in steps[:50]),   # rows carry it only with a switch on
+            'first_stop_s': min((e['time'] for e in stops), default=None),
+            'answers': [[c['index'], round(c['time'], 2), c['type'], (c.get('end') or {}).get('status')] for c in ep['commands']],
             'end_reason': (ep['summary'] or {}).get('end_reason')}
 
 
@@ -156,9 +158,22 @@ def main():
         lw1 = {k: cells['d1'][k]['lifted_window'] for k in keys}
         la0 = {k: cells['d0'][k]['lifted_whole'] for k in keys}
         la1 = {k: cells['d1'][k]['lifted_whole'] for k in keys}
+        # described only: the first command whose planner answer (or start time, to 0.05 s) differs between D0 and D1,
+        # and whether that happens before D1's first stop (the switch changing the run other than by stopping a hand)
+        def first_diff(x, y):
+            for u, v in zip(x, y):
+                if u[2] != v[2] or u[3] != v[3] or abs(u[1]-v[1]) > .05:
+                    return v[1]
+            return None
+        early = {}
+        for k in keys:
+            t = first_diff(cells['d0'][k]['answers'], cells['d1'][k]['answers'])
+            fs = cells['d1'][k]['first_stop_s']
+            early[k] = {'first_diff_s': t, 'first_stop_s': fs, 'before_stop': t is not None and (fs is None or t < fs-1e-6)}
         res['pairing'] = {'episodes': len(keys), 'table': table, 'diff_pp': diff_pp, 'p': p, 'verdict': verdict,
                           'lifted_window': {'d0': sum(lw0.values()), 'd1': sum(lw1.values()), 'mcnemar': mcnemar(lw0, lw1)},
-                          'lifted_whole': {'d0': sum(la0.values()), 'd1': sum(la1.values()), 'mcnemar': mcnemar(la0, la1)}}
+                          'lifted_whole': {'d0': sum(la0.values()), 'd1': sum(la1.values()), 'mcnemar': mcnemar(la0, la1)},
+                          'differ_before_first_stop': sorted(k for k in keys if early[k]['before_stop']), 'first_diff': early}
     if a.out:
         Path(a.out).write_text(json.dumps(res, indent=1, ensure_ascii=False))
     print(json.dumps({k: v for k, v in res.items() if k != 'cells'}, ensure_ascii=False))
