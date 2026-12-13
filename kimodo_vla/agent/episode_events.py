@@ -193,16 +193,18 @@ def _median_series(t, col):
 
 
 def held_b2(fr, rest, hands):
-    """Column B2 (added after the first vscx reading, README): the counted hands closed, the object >= 2 cm up,
-    each counted hand touching it (0.2 s median >= 0.1 N), and neither anything outside the robot nor another robot
-    body carrying it (0.2 s medians of external_n and robot_other_n < 1 N). None when the log has no external force."""
+    """Column B2 (added after the first vscx reading, README): the counted hands closed, each counted hand touching
+    the object (0.2 s median >= 0.1 N), and neither anything outside the robot nor another robot body carrying it
+    (0.2 s medians of external_n and robot_other_n < 1 N). No height condition: the target shelf can be lower than
+    the table, and an object resting on anything already fails the external condition. None when the log has no
+    external force."""
     if fr.external is None or not np.isfinite(fr.external).any() or not fr.has_force:
         return None
     hands = list(hands)
     ext = _median_series(fr.t, fr.external)
     oth = _median_series(fr.t, fr.other)
     hf = np.stack([_median_series(fr.t, fr.force[:, h]) for h in hands], 1)
-    return (fr.closed[:, hands].all(axis=1) & (fr.obj[:, 2]-rest >= LIFT_B_M-EPS) & (hf >= B2_HAND_N).all(axis=1)
+    return (fr.closed[:, hands].all(axis=1) & (hf >= B2_HAND_N).all(axis=1)
             & (ext < B2_SUPPORT_N) & (oth < B2_SUPPORT_N))
 
 

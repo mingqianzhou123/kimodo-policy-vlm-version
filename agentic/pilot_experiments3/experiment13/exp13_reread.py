@@ -166,8 +166,9 @@ def segment_table(cells):
     rows += [('…其中窗口不够（单列）', lambda r: r['A'].get('window_short'))]
     rows += [(f'曾连续拿着 2 s {n}', lambda r, n=n: R(r, n).get('held_2s')) for n in rules]
     rows += [(f'拿着时执行过走或转 {n}', lambda r, n=n: (R(r, n).get('walk_while_held') or 0) > 0) for n in rules]
-    rows += [(f'进入放置区域 {n}' + ('（= 实验 5 staged）' if n == 'A' else ''), lambda r, n=n: yes(R(r, n).get('reached')))
-             for n in rules]
+    rows += [(f'{n} 拿着时箱子在放置区域上方', lambda r, n=n: yes(R(r, n).get('reached'))) for n in rules]
+    rows += [('进入放置区域（实验 5 staged，整份日志：抬起 5 cm 以后两手一直合着期间）', lambda r: r['staged_reached_full']),
+             ('进入放置区域（实验 5 staged，截在宣布完成处）', lambda r: r['staged_reached_cut'])]
     rows += [
         ('Arena 到层板（任一记录点）', lambda r: yes(r['arena_any'])),
         ('放稳（张手后 5 s，整份日志）', lambda r: r['settle'].get('settled') is True),
