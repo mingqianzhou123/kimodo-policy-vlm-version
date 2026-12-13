@@ -1548,6 +1548,14 @@ Codex 第 1 级（`ladder1_codex`，T2M-PLUS）
 
 每完成一项单独提交、发总控，先到先报。总控最想先看的是 R1 和第 2 步的主结果。没跑完的格不报数。
 
+### 6.3 探测（12-13 18:10，总控 18:0x：用户“更强的模型得要尽快跑起来”，6.3 那一格提前；算进 6.3 那一格 1,500 次的上限：用了 1 次）
+
+- 怎么探：T2M-PLUS 上用现有的命令行 `_local/tools/codex/codex`（codex-cli 0.174.0）、现有的 `CODEX_HOME=_local/codex-home`（ChatGPT 订阅登录），和第 2 步同样的参数（`codex exec --ephemeral --skip-git-repo-check -s read-only --json -c model_reasoning_effort="medium"`），只把 `-m` 换成 `gpt-6.3-astra`，请求是一句 `Reply with the single word OK.`；去掉按量付费的密钥变量，代理同第 2 步。文件在开发机 `_local/scratch-p3e11/probe63/`。
+- 结果：**不收**。命令行退出码 1，没有答复。事件原样：
+  - `item.completed`（error）：`Model metadata for `gpt-6.3-astra` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.`
+  - `error` / `turn.failed`：**`The 'gpt-6.3-astra' model is not supported when using Codex with a ChatGPT account.`**
+- 也就是说，0.174.0 的模型表里没有它，服务端对 ChatGPT 订阅登录也不收这个名字。按总控的话：不升级命令行（升级会动到第 2 步正在用的同一个登录目录，等第 2 步正式 30 个跑完再说；要重新登录、接受条款的话是用户本人的事），6.3 那一格不开。新版命令行是不是就能用 6.3、订阅是不是支持，没有试，不知道。
+
 ## 原始文件包
 
 都在 T2M-PLUS-2 的 `_local/bundles/` 下，只有文本文件（不含录像）。
