@@ -153,20 +153,22 @@ def yes(x):
 
 def segment_table(cells):
     names = list(cells)
+    rules = ('A', 'B', 'B2')
+    R = lambda r, n: r.get(n) or {}
     rows = [
         ('碰到箱子（手，≥ 1 N）', lambda r: r['t_touch'] is not None),
         ('两手合上（某一记录点两手都合着）', lambda r: r['both_closed_ever']),
         ('合着的手碰到（t_c）', lambda r: r['t_c'] is not None),
-        ('首次抬起指令（3-11 定义）', lambda r: r['first_lift'] is not None),
-        ('拿着过 A', lambda r: r['A']['ever']), ('拿着过 B', lambda r: r['B']['ever']),
-        ('首次抬起后第 2 秒拿着 A', lambda r: yes(r['A']['at_lift_end_2s']) and not r['A']['window_short']),
-        ('首次抬起后第 2 秒拿着 B', lambda r: yes(r['B']['at_lift_end_2s']) and not r['B']['window_short']),
-        ('…其中窗口不够（单列）', lambda r: r['A'].get('window_short')),
-        ('曾连续拿着 2 s A', lambda r: r['A']['held_2s']), ('曾连续拿着 2 s B', lambda r: r['B']['held_2s']),
-        ('拿着时执行过走或转 A', lambda r: r['A']['walk_while_held'] > 0),
-        ('拿着时执行过走或转 B', lambda r: r['B']['walk_while_held'] > 0),
-        ('进入放置区域 A（= 实验 5 staged）', lambda r: yes(r['A']['reached'])),
-        ('进入放置区域 B', lambda r: yes(r['B']['reached'])),
+        ('首次抬起指令（3-11 定义）', lambda r: r['first_lift'] is not None)]
+    rows += [(f'拿着过 {n}', lambda r, n=n: R(r, n).get('ever')) for n in rules]
+    rows += [(f'首次抬起后第 2 秒拿着 {n}', lambda r, n=n: yes(R(r, n).get('at_lift_end_2s')) and not R(r, n).get('window_short'))
+             for n in rules]
+    rows += [('…其中窗口不够（单列）', lambda r: r['A'].get('window_short'))]
+    rows += [(f'曾连续拿着 2 s {n}', lambda r, n=n: R(r, n).get('held_2s')) for n in rules]
+    rows += [(f'拿着时执行过走或转 {n}', lambda r, n=n: (R(r, n).get('walk_while_held') or 0) > 0) for n in rules]
+    rows += [(f'进入放置区域 {n}' + ('（= 实验 5 staged）' if n == 'A' else ''), lambda r, n=n: yes(R(r, n).get('reached')))
+             for n in rules]
+    rows += [
         ('Arena 到层板（任一记录点）', lambda r: yes(r['arena_any'])),
         ('放稳（张手后 5 s，整份日志）', lambda r: r['settle'].get('settled') is True),
         ('…放稳窗口不够（单列）', lambda r: r['settle'].get('settled') is None),
@@ -182,13 +184,19 @@ def segment_table(cells):
 def release_table(cells):
     out = []
     for n, rows in cells.items():
-        for name in ('A', 'B'):
+        for name in [x for x in ('A', 'B', 'B2') if all(x in r for r in rows)]:
             cats, delay = ev.release_bins(rows, name, True)
             allc, _ = ev.release_bins(rows, name, False)
+            put = sum(1 for r in rows for x in r[name]['releases'][:1] if x.get('on_target_after'))
+            short = sum(1 for r in rows for x in r[name]['releases'][:1] if x['held_s'] < .5)
+            long_c = Counter((x['running']['cat'] if x['running']['cat'] != '指令之间' else '指令之间')
+                             for r in rows for x in [y for y in r[name]['releases'] if y['held_s'] >= .5][:1])
             out.append(f'- {n} 判法 {name}：第一次离手 {sum(cats.values())} 个回合 —— '
                        + '、'.join(f'{k} {v}' for k, v in cats.most_common())
                        + f'；离首次抬起结束：' + '、'.join(f'{k} {v}' for k, v in sorted(delay.items()))
-                       + f'；所有离手 {sum(allc.values())} 次 —— ' + '、'.join(f'{k} {v}' for k, v in allc.most_common()))
+                       + f'；所有离手 {sum(allc.values())} 次 —— ' + '、'.join(f'{k} {v}' for k, v in allc.most_common())
+                       + f'（新增）第一次离手里 1.5 s 内 Arena 判在层板上的 {put} 个、这一段拿了不到 0.5 s 的 {short} 个；'
+                       + '只算拿了 ≥ 0.5 s 的段，第一次离手：' + '、'.join(f'{k} {v}' for k, v in long_c.most_common()))
     return '\n'.join(out)
 
 
@@ -196,12 +204,14 @@ def failure_table(cells):
     out = []
     for n, rows in cells.items():
         fails = [r for r in rows if not r['success']['cut']]
-        for name in ('A', 'B'):
+        for name in [x for x in ('A', 'B', 'B2') if all(x in r for r in rows)]:
             e = Counter(r[name]['earliest']['what'] for r in fails)
             c = Counter(r[name]['cause'] for r in fails)
+            c2 = Counter(r[name]['cause_v2'] for r in fails)
             t = Counter(x for r in fails for x in r[name]['tags'])
             out.append(f'- {n} 判法 {name}，没成 {len(fails)} 个：最早异常 ' + '、'.join(f'{k} {v}' for k, v in e.most_common())
                        + '；直接原因 ' + '、'.join(f'{k} {v}' for k, v in sorted(c.items()))
+                       + '；直接原因（新增列 v2）' + '、'.join(f'{k} {v}' for k, v in sorted(c2.items()))
                        + '；标签 ' + '、'.join(f'{k} {v}' for k, v in t.most_common()))
     return '\n'.join(out)
 
@@ -209,11 +219,13 @@ def failure_table(cells):
 def disagreements(cells):
     out = []
     for n, rows in cells.items():
-        for key, label in (('at_lift_end_2s', '第 2 秒拿着'), ('held_2s', '曾连续拿着 2 s')):
-            diff = [r for r in rows if bool(r['A'][key]) != bool(r['B'][key])]
-            out.append(f'- {n} {label} A≠B {len(diff)} 个：' + '；'.join(
-                f"{r['ep']}（A {'是' if r['A'][key] else '否'} / B {'是' if r['B'][key] else '否'}，A 无力 {r['a_without_force_s']:.1f} s）"
-                for r in diff))
+        for other in [x for x in ('B', 'B2') if all(x in r for r in rows)]:
+            for key, label in (('at_lift_end_2s', '第 2 秒拿着'), ('held_2s', '曾连续拿着 2 s')):
+                diff = [r for r in rows if bool(r['A'][key]) != bool(r[other][key])]
+                out.append(f'- {n} {label} A≠{other} {len(diff)} 个：' + '；'.join(
+                    f"{r['ep']}（A {'是' if r['A'][key] else '否'} / {other} {'是' if r[other][key] else '否'}，"
+                    f"A 成立而两手力不都过 1 N {r['a_without_force_s']:.1f} s，A 成立而身体别处托着 {r.get('a_body_carried_s', 0):.1f} s）"
+                    for r in diff))
     return '\n'.join(out)
 
 
@@ -222,9 +234,9 @@ def fmt(x, d=1):
 
 
 def episode_table(rows):
-    head = ('| 回合 | cut | 碰到 s | 合手前移 cm / 转 ° | 首次抬起（结束 s） | 第2秒 A/B | 连续2s A/B（A 起点 s） | '
-            '第一次离手 A：时刻 s、指令、怎么离、滑 cm | 第一次离手 B | 拒收 | 放置 A/B | 放稳 | 说完成 s | 最早异常 A | 直接原因 A | 直接原因 B |')
-    out = [head, '|' + '---|'*16]
+    head = ('| 回合 | cut | 碰到 s | 合手前移 cm / 转 ° | 首次抬起（结束 s） | 第2秒 A/B/B2 | 连续2s A/B/B2（A 起点 s） | '
+            '第一次离手 A：时刻 s、指令、怎么离、滑 cm | 第一次离手 B | 拒收 | 放置 A/B | 放稳 | 说完成 s | 最早异常 A | 直接原因 A | 直接原因 B | 直接原因 B2 | 第一次离手 B2 | 直接原因 v2 A | 直接原因 v2 B2 |')
+    out = [head, '|' + '---|'*20]
     for r in rows:
         fl = r['first_lift']
         rel = lambda name: '—' if not r[name]['releases'] else (
@@ -234,11 +246,13 @@ def episode_table(rows):
             r['ep'], '成' if r['success']['cut'] else '败', fmt(r['t_touch'], 2),
             f"{r['pre_move_cm']:.1f} / {r['pre_rot_deg']:.0f}",
             '—' if fl is None else f"{fl['type']}#{fl['index']}（{fl['end']:.2f}）",
-            f"{yn(r['A']['at_lift_end_2s'])}/{yn(r['B']['at_lift_end_2s'])}" + ('（窗口不够）' if r['A'].get('window_short') else ''),
-            f"{yn(r['A']['held_2s'])}/{yn(r['B']['held_2s'])}（{fmt(r['A']['held_2s_from'], 2)}）",
+            '/'.join(yn(r[n]['at_lift_end_2s']) for n in ('A', 'B', 'B2') if n in r) + ('（窗口不够）' if r['A'].get('window_short') else ''),
+            '/'.join(yn(r[n]['held_2s']) for n in ('A', 'B', 'B2') if n in r) + f"（{fmt(r['A']['held_2s_from'], 2)}）",
             rel('A'), rel('B'), str(len(r['refused'])), f"{yn(r['A']['reached'])}/{yn(r['B']['reached'])}",
             {True: '是', False: '否', None: '窗口不够'}[r['settle'].get('settled')],
-            fmt(r['done'].get('time'), 2), r['A']['earliest']['what'], r['A']['cause'], r['B']['cause']]) + ' |')
+            fmt(r['done'].get('time'), 2), r['A']['earliest']['what'], r['A']['cause'], r['B']['cause'],
+            (r.get('B2') or {}).get('cause', '—'), rel('B2') if 'B2' in r else '—', r['A']['cause_v2'],
+            (r.get('B2') or {}).get('cause_v2', '—')]) + ' |')
     return '\n'.join(out)
 
 

@@ -37,7 +37,8 @@ class Frames:
     """Per-record arrays. ``force`` is (N, 2) newtons per hand (NaN where the log has none); ``touch`` (N, 2) bool is
     the per-record contact used by rule B when there is no force (SIMPLE)."""
 
-    def __init__(self, t, closed, wrist, obj, quat, yaw, force=None, touch=None, other=None, fallen=None, arena=None):
+    def __init__(self, t, closed, wrist, obj, quat, yaw, force=None, touch=None, other=None, fallen=None, arena=None,
+                 external=None):
         self.t = np.asarray(t, float)
         self.closed = np.asarray(closed, bool)
         self.wrist = np.asarray(wrist, float)
@@ -51,6 +52,7 @@ class Frames:
         self.fallen = np.zeros(n, bool) if fallen is None else np.asarray(fallen, bool)
         self.arena = arena   # list of True / False / None per record, or None
         self.has_force = force is not None
+        self.external = None if external is None else np.asarray(external, float)   # object on anything outside the robot
 
     def __len__(self):
         return len(self.t)
@@ -85,7 +87,8 @@ def box_frames(episode, name='box', contact='box_contact'):
         wrist=[s['wrist_pos'] for s in steps], obj=[o['position'] for o in obj],
         quat=[o.get('quat_wxyz', [1, 0, 0, 0]) for o in obj], yaw=[yaw_of(s['root_quat']) for s in steps],
         force=force, other=[float((s.get(contact) or {}).get('robot_other_n', 0.) or 0.) for s in steps],
-        fallen=[bool(s.get('fallen')) for s in steps], arena=[s.get('arena_success') for s in steps])
+        fallen=[bool(s.get('fallen')) for s in steps], arena=[s.get('arena_success') for s in steps],
+        external=[float((s.get(contact) or {}).get('external_n', np.nan)) for s in steps])
 
 
 # ---- commands ----------------------------------------------------------------------------------
@@ -178,6 +181,29 @@ def held_b(fr, rest, hands, press=None):
             continue
         out[i] = pr[i] and up[i] and np.linalg.norm(heading_offset(fr, i, hands)-anchor) <= DRIFT_M+EPS
     return out
+
+
+B2_HAND_N = .1      # added column B2 (README, after the first vscx reading): each hand touches the object
+B2_SUPPORT_N = 1.0  # nothing outside the robot and no other robot body carries the object (0.2 s medians)
+
+
+def _median_series(t, col):
+    lo, hi = _window_bounds(t, F_WIN_S/2)
+    return np.array([np.nanmedian(col[a:b]) if np.isfinite(col[a:b]).any() else np.nan for a, b in zip(lo, hi)])
+
+
+def held_b2(fr, rest, hands):
+    """Column B2 (added after the first vscx reading, README): the counted hands closed, the object >= 2 cm up,
+    each counted hand touching it (0.2 s median >= 0.1 N), and neither anything outside the robot nor another robot
+    body carrying it (0.2 s medians of external_n and robot_other_n < 1 N). None when the log has no external force."""
+    if fr.external is None or not np.isfinite(fr.external).any() or not fr.has_force:
+        return None
+    hands = list(hands)
+    ext = _median_series(fr.t, fr.external)
+    oth = _median_series(fr.t, fr.other)
+    hf = np.stack([_median_series(fr.t, fr.force[:, h]) for h in hands], 1)
+    return (fr.closed[:, hands].all(axis=1) & (fr.obj[:, 2]-rest >= LIFT_B_M-EPS) & (hf >= B2_HAND_N).all(axis=1)
+            & (ext < B2_SUPPORT_N) & (oth < B2_SUPPORT_N))
 
 
 def any_hand(fr, per_hand_fn):
@@ -356,11 +382,13 @@ def episode_events(fr, commands, refused, *, rest, quat0, lift_a_m, hands, singl
         press = pressing(fr, [0, 1])
         hb, which_b = any_hand(fr, lambda hh: held_b(fr, rest, hh, press))
         noforce = ha & ~(press.any(axis=1))
+        hb2 = None if fr.external is None else any_hand(fr, lambda hh: held_b2(fr, rest, hh))[0]
     else:
         ha = held_a(fr, rest, lift_a_m, hands)
         press = pressing(fr, hands)
         hb = held_b(fr, rest, hands, press)
         noforce = ha & ~press[:, list(hands)].all(axis=1)
+        hb2 = held_b2(fr, rest, hands)
     dt = np.diff(t, append=t[-1])
     row['a_without_force_s'] = float(dt[noforce].sum())
 
@@ -370,7 +398,11 @@ def episode_events(fr, commands, refused, *, rest, quat0, lift_a_m, hands, singl
             return heading_offset(fr, i, (h,))
         return heading_offset(fr, i, hands)
 
-    for name, held in (('A', ha), ('B', hb)):
+    rules = [('A', ha), ('B', hb)] + ([('B2', hb2)] if hb2 is not None else [])
+    row['rules'] = [n for n, _ in rules]
+    if hb2 is not None:
+        row['a_body_carried_s'] = float(dt[ha & (_median_series(t, fr.other) >= B2_SUPPORT_N)].sum())
+    for name, held in rules:
         r = {}
         r['ever'] = bool(held.any())
         r['first_held'] = float(t[np.argmax(held)]) if held.any() else None
@@ -403,6 +435,7 @@ def episode_events(fr, commands, refused, *, rest, quat0, lift_a_m, hands, singl
                 item.update(to_end=False, time=tb, how='先张手' if not fr.closed[b, list(hands)].all() else '手合着、物体没了',
                             running=running(cmds, tb, lift_idx),
                             dz_after_1s_cm=100*float(fr.obj[fr.at(tb+1.), 2]-rest),
+                            on_target_after=on_target_between(fr, tb, tb+ON_TARGET_S),
                             after_first_lift_end_s=None if first is None else tb-first['end'])
             rel.append(item)
         r['segments'] = rel
@@ -424,16 +457,54 @@ def episode_events(fr, commands, refused, *, rest, quat0, lift_a_m, hands, singl
     row['success'] = success or {}
     if done and done.get('time') is not None:
         i = fr.at(done['time'])
-        row['done']['held_A_at_done'] = bool(ha[i])
-        row['done']['held_B_at_done'] = bool(hb[i])
+        for name, held in rules:
+            row['done'][f'held_{name}_at_done'] = bool(held[i])
     row['fall_time'] = float(t[np.argmax(fr.fallen)]) if fr.fallen.any() else None
     row['arena_any'] = None if fr.arena is None else bool(any(a for a in fr.arena if a))
     row['empty_grasp_time'] = empty_grasp(fr, cmds, hands, single_hand)
-    for name in ('A', 'B'):
+    for name in row['rules']:
         row[name]['earliest'] = earliest(row, name)
         row[name]['cause'] = direct_cause(row, name)
+        row[name]['cause_v2'] = direct_cause_v2(row, name)
         row[name]['tags'] = tags(row, name)
     return row
+
+
+ON_TARGET_S = 1.5   # added column (README): a release followed within this long by Arena's on-target flag is a put-down
+
+
+def on_target_between(fr, t0, t1):
+    if fr.arena is None:
+        return None
+    vals = [fr.arena[i] for i in range(len(fr)) if t0-EPS <= fr.t[i] <= t1+EPS and fr.arena[i] is not None]
+    return bool(any(vals)) if vals else None
+
+
+def direct_cause_v2(row, name):
+    """Added column (README, after the first vscx reading): as direct_cause, but a settled episode goes to 8 first, and
+    a release with the hands closed that is followed within 1.5 s by Arena's on-target flag is a put-down, not a drop."""
+    r = row[name]
+    if row['fall_time'] is not None:
+        return '1 摔倒'
+    if not row['both_closed_ever']:
+        return '2 两手从没同时合上'
+    if not r['ever']:
+        return '3 合上了但从没拿着'
+    settled = row['settle'].get('settled')
+    if settled:
+        return '8 放稳了，截断判定没成' if not row['success'].get('cut') else '0 成功'
+    last = r['segments'][-1]
+    reached = r['reached']
+    put_down = (not last['to_end']) and last.get('on_target_after')
+    if not last['to_end'] and last['how'] == '手合着、物体没了' and not put_down:
+        return '4 掉了（最后一段手合着、物体没了，之后没再拿着）'
+    if not last['to_end'] and not put_down and reached is False:
+        return '5 自己放下了，从没进入放置区域'
+    if last['to_end'] and reached is False:
+        return '6 到结束还拿着，没进入放置区域'
+    if settled is None:
+        return '7w 进入过放置区域，放没放稳窗口不够'
+    return '7 进入过放置区域（或放到层板上），没放稳'
 
 
 def empty_grasp(fr, cmds, hands, single_hand):
