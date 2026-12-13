@@ -1,6 +1,7 @@
 """Native Kimodo experiment A, bound only to localhost."""
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 import kimodo_vla
@@ -56,8 +57,8 @@ p.add_argument('--command-task',choices=['pp_box','sit_sofa','vision_navi','simp
 p.add_argument('--condition',default='',help='With --command-loop: condition name, recorded only')
 p.add_argument('--done-tail-s',type=float,default=0.,help='With --command-loop: seconds the episode goes on after done (loop.py done_tail_s); 0: off')
 p.add_argument('--tracker',default='sonic',help='With --command-loop: the tracker under the planner (selects its avoid rules)')
-p.add_argument('--contact-guard-n',type=float,default=None,help='With --command-loop: experiment 3-11 stop on contact, the threshold in newtons; carried out by the simulator side (simple_bridge.py --contact-guard-n, Arena KVLA_CONTACT_GUARD_N), which must say the same; off by default')
-p.add_argument('--grip-hold',action='store_true',help='With --command-loop: experiment 3-11 grip hold (kimodo_vla/agent/contact_guard.py), carried out by the planner; the simulator side must report hand contacts (simple_bridge.py --grip-hold, Arena KVLA_GRIP_HOLD=1); off by default')
+p.add_argument('--contact-guard-n',type=float,default=float(os.environ.get('KVLA_CONTACT_GUARD_N') or 0) or None,help='With --command-loop: experiment 3-11 stop on contact, the threshold in newtons; carried out by the simulator side (simple_bridge.py --contact-guard-n, Arena KVLA_CONTACT_GUARD_N), which must say the same; default: $KVLA_CONTACT_GUARD_N (Arena: run_oracle.py passes the environment on), else off')
+p.add_argument('--grip-hold',action='store_true',default=os.environ.get('KVLA_GRIP_HOLD')=='1',help='With --command-loop: experiment 3-11 grip hold (kimodo_vla/agent/contact_guard.py), carried out by the planner; the simulator side must report hand contacts (simple_bridge.py --grip-hold, Arena KVLA_GRIP_HOLD=1); default: $KVLA_GRIP_HOLD=1, else off')
 p.add_argument('--carry-goal',help='Grasp loop: after a lifted grasp, walk back and run this motion goal carrying the box (kimodo_vla/oracle/carry_policy.py)')
 p.add_argument('--carry-noise-seed',type=int,help='With --carry-goal: Kimodo sampling noise of the carrying walks')
 p.add_argument('--vlm-model')

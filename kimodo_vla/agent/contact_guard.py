@@ -7,7 +7,15 @@ robot itself exceeds the threshold stops where it measurably is: its arm's 7 joi
 the measured ones of that control step for the rest of the command. The other hand goes on to its target (or stops
 the same way). A closed hand is never stopped. The reference the simulator reports back (``reference_joints``) is
 the stopped one, so the next command plans from where the arm stopped. Each stop is logged: time, command, hand,
-force, and how far the wrist still was from its target.
+force, how far the wrist still was from its target and how far it had come from where it was at the command's first
+control step.
+
+Re-arming (added 2026-12-13 by the coordinator after the carry script failed 5/10 development scenes with the guard on;
+no evaluation episode had been run with it): when a hand goes from closed to open, its guard is off; it comes back on
+once that hand has touched nothing but the robot (force below ``TOUCH_N``) for ``rearm_s`` = 0.2 s of consecutive
+control steps (``rearm_steps`` = round(0.2 / dt): 10 steps at 50 Hz). The rule is meant for a hand pushing on into
+something while it reaches, not for a hand drawn back after letting go. Disarming and re-arming are logged too
+(``event``: ``disarmed`` / ``rearmed``; a stop has ``event`` ``stop``).
 
 The force: per link of the hand (the subtree of ``<side>_wrist_yaw_link``), the vector sum of the contact forces from
 everything that is not the robot; the norms are summed over the links (Arena's contact sensor gives the same per-link
@@ -36,6 +44,7 @@ ARM_JOINT_NAMES = {side: tuple(f'{side}_{j}_joint' for j in ('shoulder_pitch', '
                                                               'wrist_roll', 'wrist_pitch', 'wrist_yaw'))
                    for side in SIDES}
 TOUCH_N = .05             # a hand touches an object at this force or more (the grasp judge's hand_force_n)
+REARM_S = .2              # an opened hand's guard comes back after this long touching nothing
 GRIP_INWARD_M = .035      # exp3_scripted: grasp squeeze_m 0.025 (configs/grasp-loop.json) + hold_extra_m 0.01
 REWRITE_SPREAD_M = .02
 REWRITE_TURN_DEG = 20.    # only for the log: an orientation asked for this far from the measured one is "a turn"
@@ -50,19 +59,47 @@ class ContactGuard:
     """Stop on contact. ``active`` is the loop's ``command_loop.active`` of the reply a row came from:
     ``{'index', 'type', 'wrist_targets'}`` or None. ``joint_names`` is the order of the joint vectors passed in."""
 
-    def __init__(self, threshold_n, joint_names=G1_JOINT_NAMES, log_path=None):
+    def __init__(self, threshold_n, joint_names=G1_JOINT_NAMES, log_path=None, dt=.02, rearm_s=REARM_S):
         self.threshold = float(threshold_n)
         self.index = {side: arm_index(joint_names, side) for side in SIDES}
         self.log_path = Path(log_path) if log_path is not None else None
-        self.command, self.frozen, self.events = None, {}, []
+        self.command, self.frozen, self.events, self.start = None, {}, [], None
+        self.rearm_steps = max(1, int(round(rearm_s/dt)))
+        self.was_closed = {side: None for side in SIDES}
+        self.disarmed = {side: False for side in SIDES}
+        self.clear = {side: 0 for side in SIDES}
+        self.arming = []
 
     def _sync(self, active):
         if active is None or active.get('type') != 'hand_pose':
-            self.command, self.frozen = None, {}
+            self.command, self.frozen, self.start = None, {}, None
             return False
         if active.get('index') != self.command:
-            self.command, self.frozen = active.get('index'), {}
+            self.command, self.frozen, self.start = active.get('index'), {}, None
         return True
+
+    def _log(self, events):
+        if events and self.log_path is not None:
+            with self.log_path.open('a') as f:
+                for e in events:
+                    f.write(json.dumps(e)+'\n')
+
+    def _rearm(self, time, closed, forces):
+        """A hand just opened: its guard is off. Back on after ``rearm_steps`` steps in a row touching nothing."""
+        events = []
+        for i, side in enumerate(SIDES):
+            c = bool(closed[i])
+            if self.was_closed[side] and not c:
+                self.disarmed[side], self.clear[side] = True, 0
+                events.append({'event': 'disarmed', 'time': float(time), 'side': side})
+            elif self.disarmed[side] and not c:
+                self.clear[side] = 0 if forces[i] >= TOUCH_N else self.clear[side]+1
+                if self.clear[side] >= self.rearm_steps:
+                    self.disarmed[side] = False
+                    events.append({'event': 'rearmed', 'time': float(time), 'side': side, 'steps': self.rearm_steps})
+            self.was_closed[side] = c
+        self.arming.extend(events)
+        self._log(events)
 
     def apply(self, active, joints):
         """The reference joints of one row, with each stopped arm held where it stopped."""
@@ -75,28 +112,31 @@ class ContactGuard:
 
     def observe(self, time, active, closed, forces, measured_joints, wrists=None):
         """After a control step: stop each open hand of the running hand_pose that presses harder than the
-        threshold. Returns the new stops (dicts)."""
+        threshold. Called after every control step, whatever runs (the re-arming follows the hands throughout).
+        Returns the new stops (dicts)."""
+        self._rearm(time, closed, forces)
         if not self._sync(active):
             return []
+        if self.start is None and wrists is not None:
+            self.start = np.asarray(wrists, dtype=float).copy()
         new = []
         measured_joints = np.asarray(measured_joints, dtype=float)
         targets = active.get('wrist_targets') or {}
         for i, side in enumerate(SIDES):
-            if closed[i] or side in self.frozen or not forces[i] > self.threshold:
+            if closed[i] or self.disarmed[side] or side in self.frozen or not forces[i] > self.threshold:
                 continue
             self.frozen[side] = measured_joints[self.index[side]].copy()
-            event = {'time': float(time), 'command': active.get('index'), 'side': side, 'force_n': float(forces[i]),
-                     'threshold_n': self.threshold}
+            event = {'event': 'stop', 'time': float(time), 'command': active.get('index'), 'side': side,
+                     'force_n': float(forces[i]), 'threshold_n': self.threshold}
             if wrists is not None:
                 event['wrist'] = np.asarray(wrists[i], dtype=float).tolist()
                 if side in targets:
                     event['to_target_m'] = float(np.linalg.norm(np.subtract(targets[side], wrists[i])))
+                if self.start is not None:
+                    event['from_start_m'] = float(np.linalg.norm(np.subtract(wrists[i], self.start[i])))
             new.append(event)
         self.events.extend(new)
-        if new and self.log_path is not None:
-            with self.log_path.open('a') as f:
-                for e in new:
-                    f.write(json.dumps(e)+'\n')
+        self._log(new)
         return new
 
     def held(self, side):
@@ -164,5 +204,5 @@ def translate_both(goals, wrist_pos, wrist_rot, amount):
     return new, record
 
 
-__all__ = ['ContactGuard', 'held_object', 'pressed', 'translate_both', 'inward', 'arm_index', 'TOUCH_N',
+__all__ = ['ContactGuard', 'held_object', 'pressed', 'translate_both', 'inward', 'arm_index', 'TOUCH_N', 'REARM_S',
            'GRIP_INWARD_M', 'ARM_JOINT_NAMES']

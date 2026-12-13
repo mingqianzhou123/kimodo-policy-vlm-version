@@ -105,7 +105,8 @@ class Hooks:
             from kimodo_vla.agent.contact_guard import ContactGuard
             names = list(robot.joint_names)
             order = [names[i] for i in provider._sonic_idx.detach().cpu().numpy().tolist()]
-            self.guard = ContactGuard(guard_n, order, self.run/'loop'/'contact-guard.jsonl')
+            self.guard = ContactGuard(guard_n, order, self.run/'loop'/'contact-guard.jsonl',
+                                      dt=float(getattr(env, 'step_dt', .02)))   # after_step runs once per env step
             provider._kvla_guard, provider._kvla_guard_tags, provider._kvla_active = self.guard, deque(), None
 
     def hand_forces(self):

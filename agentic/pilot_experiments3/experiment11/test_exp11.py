@@ -15,7 +15,7 @@ from kimodo_vla.core.types import G1_JOINT_NAMES
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
-from exp11_replay import ReplayCommander, read_commands  # noqa: E402
+from exp11_replay import ReplayCommander, read_commands, source_for  # noqa: E402
 
 LEFT = [G1_JOINT_NAMES.index(n) for n in ARM_JOINT_NAMES['left']]
 RIGHT = [G1_JOINT_NAMES.index(n) for n in ARM_JOINT_NAMES['right']]
@@ -74,6 +74,43 @@ def test_guard_holds_frames_already_decoded():
     frame = np.zeros(29)
     guard.hold_frames(['right'], [frame], order)
     assert all(frame[order.index(n)] == pytest.approx(.7) for n in ARM_JOINT_NAMES['right'])
+
+
+def test_guard_rearms_after_an_opened_hand_touches_nothing_for_0_2_s(tmp_path):
+    guard = ContactGuard(1., log_path=tmp_path/'g.jsonl', dt=.02)
+    assert guard.rearm_steps == 10
+    q = np.zeros(29)
+    t = iter(np.arange(0, 10, .02))
+    guard.observe(next(t), {'index': 1, 'type': 'hand'}, [False, True], [0., 3.], q)    # right holds the box
+    guard.observe(next(t), {'index': 2, 'type': 'hand'}, [False, False], [0., 3.], q)   # right opens: off
+    assert guard.disarmed['right'] and not guard.disarmed['left']
+    retract = {'index': 3, 'type': 'hand_pose', 'wrist_targets': {'right': [.2, -.2, 1.]}}
+    for _ in range(5):   # pulled back along the box: no stop
+        assert guard.observe(next(t), retract, [False, False], [0., 4.], q) == []
+    for _ in range(9):   # 9 steps clear: still off
+        assert guard.observe(next(t), retract, [False, False], [0., 0.], q) == []
+    assert guard.observe(next(t), retract, [False, False], [0., .3], q) == []           # a touch restarts the count
+    for _ in range(10):
+        guard.observe(next(t), retract, [False, False], [0., 0.], q)
+    assert not guard.disarmed['right']                                                    # 10 steps clear: back on
+    assert [s['side'] for s in guard.observe(next(t), retract, [False, False], [0., 2.], q)] == ['right']
+    # the left hand, never closed, was armed throughout
+    reach = {'index': 4, 'type': 'hand_pose', 'wrist_targets': {'left': [.4, .2, .9]}}
+    assert [s['side'] for s in guard.observe(next(t), reach, [False, False], [2., 0.], q)] == ['left']
+    log = [json.loads(x) for x in (tmp_path/'g.jsonl').read_text().splitlines()]
+    assert [e['event'] for e in log] == ['disarmed', 'rearmed', 'stop', 'stop']
+    assert log[1]['steps'] == 10 and len(guard.events) == 2
+
+
+def test_guard_logs_how_far_the_hand_came_from_the_command_start():
+    guard = ContactGuard(1.)
+    q = np.zeros(29)
+    guard.observe(1., REACH, [False, False], [0., 0.], q, wrists=[[.3, .2, .9], [.3, -.2, .9]])
+    stop = guard.observe(1.02, REACH, [False, False], [0., 2.], q, wrists=[[.3, .2, .9], [.305, -.2, .9]])[0]
+    assert stop['from_start_m'] == pytest.approx(.005) and stop['event'] == 'stop'
+    guard.observe(1.04, {**REACH, 'index': 5}, [False, False], [0., 0.], q, wrists=[[.3, .2, .9], [.5, -.2, .9]])
+    stop = guard.observe(1.06, {**REACH, 'index': 5}, [False, False], [2., 0.], q, wrists=[[.32, .2, .9], [.5, -.2, .9]])[0]
+    assert stop['from_start_m'] == pytest.approx(.02)
 
 
 # ---- grip hold: geometry ----------------------------------------------------------------------------------------
@@ -274,3 +311,13 @@ def test_replay_sends_the_commands_in_order(tmp_path):
     assert replay.needs_image
     out = [replay.next({}, None, None)['command'] for _ in range(4)]
     assert out[:3] == commands and out[3]['type'] == 'done'
+
+
+def test_replay_source_from_a_folder_or_a_map(tmp_path):
+    assert source_for('/x/runs/r1', {'KVLA_REPLAY_FROM': '/old/run'}) == '/old/run'
+    mapping = tmp_path/'map.json'
+    mapping.write_text(json.dumps({'exp11-r1': '/src/a', 'exp11-r2': '/src/b'}))
+    env = {'KVLA_REPLAY_MAP': str(mapping), 'KVLA_REPLAY_FROM': '/old/run'}
+    assert source_for('/x/runs/exp11-r2', env) == '/src/b'
+    with pytest.raises(KeyError):
+        source_for('/x/runs/exp11-r3', env)

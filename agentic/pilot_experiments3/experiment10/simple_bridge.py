@@ -269,7 +269,8 @@ def main():
                and m.jnt_type[m.body_jntadr[b]] == mujoco.mjtJoint.mjJNT_FREE and b != robot_root}
     force6 = np.zeros(6)
     from kimodo_vla.agent.contact_guard import TOUCH_N, ContactGuard
-    guard = ContactGuard(a.contact_guard_n, G1_JOINT_NAMES, a.run/'loop'/'contact-guard.jsonl') if a.contact_guard_n else None
+    guard = (ContactGuard(a.contact_guard_n, G1_JOINT_NAMES, a.run/'loop'/'contact-guard.jsonl', dt=1/sh.RATE)
+             if a.contact_guard_n else None)
 
     def hand_contact_state():
         """[left, right] contact force (N) with non-robot bodies, and the objects (root body names) each touches."""
