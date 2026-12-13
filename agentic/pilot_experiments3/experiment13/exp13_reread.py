@@ -243,7 +243,10 @@ def simple_row(run, bounds):
     if carry and b is not None:
         reached_fn = lambda p: bool(b['basket_min'][0] <= p[0] <= b['basket_max'][0]
                                     and b['basket_min'][1] <= p[1] <= b['basket_max'][1])
-    ok = bool(summ.get('success_by_official_max'))
+    ok = summ.get('success_by_official_max')
+    if ok is None:   # older summaries (3-10's carry reference): the official limit there is 1200 steps
+        ok = summ.get('success_by_1200')
+    ok = bool(ok)
     # these runs keep no loop summary; "said done" = a commander reply whose command is done (vlm.jsonl)
     said_at = next((float(v['time']) for v in episode.get('vlm') or []
                     if isinstance(v.get('command'), dict) and v['command'].get('type') == 'done'), None)
