@@ -1365,6 +1365,18 @@ Codex 第 1 级（`ladder1_codex`，T2M-PLUS）
 - 并行数（总控）：模型思考时仿真是暂停的，并行数不影响回合。3-10 没在同时跑 Codex 时用到 4 个（和原来一样），它在跑时用 2 个。实际用了几个写进结果。
 - 模型表（Codex 自己从服务端取的那张）开跑前如果已经没有 gpt-6.2-astra：停下报总控。
 
+**12-13 17:00–17:35 开跑前查好的（总控 12-13 17:2x：用户 12-14 要向导师汇报，顺序改成 开发核对 → (a) → (a)(b) 过线立刻开第 2 步，(c) 挪到第 2 步之后；写定的东西一样不改）**：
+- **代码和 7b19594 逐个文件比**（2374ef6 对 7b19594，`kimodo_vla/`、`scripts/`、`agentic/arena`、`agentic/scripts`、`agentic/configs`、实验 3/4/5 的文件夹）：差别全在“两个开关、默认关”和只记录的东西里：
+  - `contact_guard.py`（新）、`kinematic.py`、`loop.py`、`serve_oracle.py`、`arena/command_loop.py`、`arena/heft_bridge.py`：两个开关，环境变量不设就不走；
+  - `vlm/backends.py`：每次调用多记两项 `reported_models`、`event_types`（Codex 自己在 JSON 里报的模型名和事件类型），只记录，不改请求；
+  - `arena/grasp_scene.py`：我这边的分项接触力记录，`KVLA_BOX_CONTACT_BODIES=1` 才记；第 2 步**不设**（和原来那一格一样）；
+  - `exp5_harness.json` 多了 `program_d2` 条目、`exp5_write_program.py` 认 d2：这一格不用。
+  所以没有超出“两个开关、默认关”，不用停。
+- **模型写死**：`exp5_harness.json` 的 `codex_gpt` 条目里 `api.model = gpt-6.2-astra`、`reasoning_effort = medium`、超时 300 s，这一格的 `vision_codex` 用它；启动时不传 `--vlm-model`。
+- **启动脚本**（开发机 `_local/runs/`）：`p3e11-step2.sh`（sha256 前 16 位 42ea6838dac139ac）设环境：`CODEX_BIN`、`CODEX_HOME`、代理变量指本机代理端口、本机地址不走代理（`run_oracle.py` 原样只把代理给 Codex）、两个开关 `KVLA_CONTACT_GUARD_N=1 KVLA_GRIP_HOLD=1`；`env -u` 去掉 `OPENAI_API_KEY`、`GEMINI_API_KEY`。驱动 `p3e11-step2-driver.py`（acc856ead76364f3）照实验 5 的 `vision_driver7p.py` 改：同样的出口 / 节点 / 登录检查、同样的断网判定和重跑（最多 3 轮）、同样的全停规则；另加调用上限 1,800（数 `vision.jsonl` 的行数：原来那一格 1,459 行 = 1,110 条指令 + 346 次测距 + 3 次无效回复，和 `vlm.jsonl` 1,113 + 测距 346 对得上；被挪进 `infra-failed/` 的回合也算），以及开跑前核提示词、回合表、代码提交、模型表、开关、没有按量付费的密钥变量。日志 `_local/runs/p3e11-step2.log`。
+- **17:34 只跑检查、不开任何回合**：出口 US；节点 `🇺🇲 美国Z02 | IEPL | x1.5`；`Logged in using ChatGPT`；codex-cli 0.174.0、sha256 3ad531ae…；`CODEX_HOME` 是实验自己的目录、没有 `config.toml`；模型表（12-13 08:51 UTC 取的）里有 gpt-6.2-astra，档位 low / medium / high / xhigh / max / ultra（比 12-12 那张多了 max、ultra，medium 还在），**仍没有 gpt-6.3-astra**；代码 2374ef6 干净；提示词 3395cbd4…；回合表 6a03ffc4…；子进程环境里没有 `*_API_KEY`；开关 1 / 1、分项接触力不记；DDS 116。**全部通过。**
+- 冒烟和正式都等 (a)、(b) 过线再开（冒烟也算第 2 步）。
+
 **先冒烟**：开发布局 90012 上跑 1 个回合（原来那一格的开发检查也用这个布局；90002–90011 是“写程序”格的样例和练习，不用）。不算结果，只修跑不通的毛病。冒烟时另看一眼 Codex 的 JSON 输出里有没有它自己报的模型名。
 
 **模型锁定**：日志里的 `model_version` 是我们传给 `-m` 的值，不是服务端回报的；Codex 自己的 `CODEX_HOME` 里也没有记录（`logs_2.sqlite`、`state_5.sqlite` 的会话表都是空的，因为用 `--ephemeral`）。所以按三条核对：
