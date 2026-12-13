@@ -57,6 +57,60 @@ def box_tools():
             'lifted_m': value(thresholds, 'lifted_height_m')}
 
 
+def _med(fr, col, i):
+    lo, hi = ev._window_bounds(fr.t, ev.F_WIN_S/2)
+    v = np.asarray(col[lo[i]:hi[i]], float)
+    v = v[np.isfinite(v)]
+    return None if not len(v) else float(np.median(v))
+
+
+def where_after_opening(fr, episode, cmds, layer, half, openings, kept):
+    """README "张手后箱子在哪" (added 23:30 before reading s2cx): for each executed opening after the first closing, at
+    +1 s and +5 s: bottom above the board, over the board, hand / body / outside forces, verdict at 5 s."""
+    from exp5_tool import over_board
+    out = []
+    top = float(layer['min'][2])
+    for o, k in zip(openings, kept):
+        item = {'time': float(o), 'kept_after': k}
+        for dt in (1., 5.):
+            if o+dt > fr.t[-1]+1e-9:
+                item[f'at{int(dt)}'] = None
+                continue
+            i = fr.at(o+dt)
+            item[f'at{int(dt)}'] = {
+                'gap_cm': 100*(float(fr.obj[i][2])-top-half), 'over': bool(over_board(fr.obj[i], layer)),
+                'left_n': _med(fr, fr.force[:, 0], i), 'right_n': _med(fr, fr.force[:, 1], i),
+                'other_n': _med(fr, fr.other, i),
+                'external_n': None if fr.external is None else _med(fr, fr.external, i),
+                'arena': fr.arena[i] if fr.arena is not None else None}
+        a = item['at5']
+        if a is None:
+            item['verdict'] = '窗口不够'
+        elif a['over'] and abs(a['gap_cm']) <= 1. and (a['left_n'] or 0) < 1 and (a['right_n'] or 0) < 1:
+            item['verdict'] = '落到板上'
+        elif a['gap_cm'] > 1. and ((a['left_n'] or 0) >= 1 or (a['right_n'] or 0) >= 1 or (a['other_n'] or 0) >= 1):
+            item['verdict'] = '夹在两手之间'
+        else:
+            item['verdict'] = '其他'
+        out.append(item)
+    return out
+
+
+def fall_detail(fr, row, cmds, rest, lift_m):
+    t = row['fall_time']
+    if t is None:
+        return None
+    lift_idx = {x['index'] for x in row['lifts']}
+    run = ev.running(cmds, t, lift_idx)
+    c = next((c for c in cmds if c['index'] == run.get('index')), None)
+    ha = ev.held_a(fr, rest, lift_m, (0, 1))
+    hb2 = ev.held_b2(fr, rest, (0, 1))
+    i, j = fr.at(t), fr.at(t-1.)
+    return {'time': float(t), 'running': run, 'type': None if c is None else c['type'],
+            'held_A': bool(ha[i]), 'held_A_1s_before': bool(ha[j]), 'held_B2': bool(hb2[i]), 'held_B2_1s_before': bool(hb2[j]),
+            'box_up_cm': 100*(float(fr.obj[i][2])-rest)}
+
+
 def box_row(run, tools):
     from exp5_analysis import cut_at, done_time, judge_run, obj, staged
     from exp5_tool import over_board
@@ -92,6 +146,10 @@ def box_row(run, tools):
     row['run'] = run.name
     m = EPISODE.search(run.name)
     row['ep'] = f'g{m[1]}r{m[2]}' if m else run.name
+    size = (box0.get('size') or [0.21]*3)
+    row['after_opening'] = None if layer is None else where_after_opening(
+        fr, episode, cmds, layer, float(size[2])/2, [o for o, _ in kept], [k for _, k in kept])
+    row['fall_detail'] = fall_detail(fr, row, cmds, rest, tools['lifted_m'])
     row['staged_reached_full'] = bool(staged(episode, tools['lifted_m'])[1])
     row['staged_reached_cut'] = bool(judged['cut']['reached_placement'])
     # said done but no logged moment (3-3's reference runs have no done.json), or no summary: cannot be read
@@ -505,6 +563,8 @@ def main():
     ap.add_argument('--md')
     ap.add_argument('--reconcile', action='append', default=[])
     ap.add_argument('--episodes', action='append', default=[], help='print the per-episode table for this cell')
+    ap.add_argument('--shelf', action='append', default=[], help='box: where the box is after each opening, this cell')
+    ap.add_argument('--falls', action='append', default=[], help='box: the falls of this cell')
     args = ap.parse_args()
     if args.task == 'shortlist':
         cells, roots = {}, {}
@@ -537,6 +597,10 @@ def main():
         md += ['', f'## 对账：{name}', reconcile(cells[name])]
     for name in args.episodes:
         md += ['', f'## 逐回合：{name}', episode_table(cells[name])]
+    for name in args.shelf:
+        md += ['', f'## 张手后箱子在哪：{name}', after_opening_table(cells[name])]
+    for name in args.falls:
+        md += ['', f'## 摔倒：{name}', fall_table(cells[name])]
     text = '\n'.join(md)
     if args.md:
         Path(args.md).write_text(text)
