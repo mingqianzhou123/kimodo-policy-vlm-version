@@ -49,6 +49,22 @@ the same loop; there is no basket, so ``scene_truth`` has only the cracker box. 
 ``max_episode_steps`` (800) and the success rule the task's own (box lifted by ``success_criteria`` x 0.1 m); the
 summary also reports when the box first rose 5 cm above where it started (the paper's wording, ``lift_5cm_step``).
 
+Experiment 3-11 (all off by default; with all off nothing differs from before):
+  ``--contact-guard-n N``  stop on contact (``kimodo_vla/agent/contact_guard.ContactGuard``): during a hand_pose an open
+                    hand pressing on anything but the robot with more than N newtons keeps its arm where it measurably
+                    is for the rest of the command; stops in ``loop/contact-guard.jsonl``. The server must run with the
+                    same ``--contact-guard-n`` (checked at /reset).
+  ``--grip-hold``   reports each hand's contacts to the loop (``hand_contact`` in the request; the planner's grip hold
+                    reads it, never the commander). The server must run with ``--grip-hold``.
+  ``--hand-force-log``  only logs each hand's contact force per step (no switch), for setting the threshold.
+  With any of these, every ``bridge-steps.jsonl`` row has ``hand_force_n`` [left, right], ``hand_touch`` (objects each
+  hand touches) and ``guard_stopped`` (hands stopped by the guard). The force of a hand: for each link under
+  ``<side>_wrist_yaw_link``, the vector sum of its contact forces with bodies not of the robot (the floor and the tables
+  are the world body), the norms summed over the links.
+  ``--blank-capture``   a capture writes a 1 x 1 black image and no render (for a commander that needs the capture
+                    hold but no image: the replay of experiment 3-11).
+  ``--stop-after-loop-end-s S``  also stop S simulated seconds after the loop ended.
+
 Writes in ``--run``: ``bridge-steps.jsonl`` (one row per control step), ``bridge-summary.json``; the loop's own log is
 in ``<run>/loop/`` (written by the server).
 """
@@ -153,7 +169,14 @@ def main():
     p.add_argument('--camera', default='head_stereo_left')
     p.add_argument('--capture-size', type=int, nargs=2, default=[640, 360], metavar=('W', 'H'))
     p.add_argument('--isaac', action='store_true', help='colour from Isaac (OMNI_KIT_ACCEPT_EULA, KVLA_RENDER_GPU)')
+    p.add_argument('--contact-guard-n', type=float, default=None, help='experiment 3-11: stop on contact (newtons)')
+    p.add_argument('--grip-hold', action='store_true', help='experiment 3-11: report hand contacts for the grip hold')
+    p.add_argument('--hand-force-log', action='store_true', help='log the hands\' contact forces only')
+    p.add_argument('--blank-capture', action='store_true', help='captures without an image (the replay)')
+    p.add_argument('--stop-after-loop-end-s', type=float, default=None)
     a = p.parse_args()
+    switches = {k: v for k, v in {'contact_guard_n': a.contact_guard_n, 'grip_hold': a.grip_hold}.items() if v}
+    contacts_on = bool(switches) or a.hand_force_log
     if 'isaacsim' in sys.modules and not a.isaac:
         raise SystemExit('Isaac Sim is imported')
     os.environ.setdefault('MUJOCO_GL', 'egl')
@@ -228,6 +251,45 @@ def main():
     box_id = m.body('cracker_box').id
     basket_id = m.body('brasket').id if a.env_id == sh.ENV_ID else None
     hand_bodies = {i for i in range(m.nbody) if 'hand' in m.body(i).name}
+    robot_root = int(m.body_rootid[m.body('pelvis').id])
+
+    def subtree(top):
+        out = set()
+        for i in range(m.nbody):
+            j = i
+            while j > 0 and j != top:
+                j = int(m.body_parentid[j])
+            if j == top:
+                out.add(i)
+        return out
+    hand_trees = [subtree(m.body(f'{s}_wrist_yaw_link').id) for s in SIDES]
+    force6 = np.zeros(6)
+    from kimodo_vla.agent.contact_guard import TOUCH_N, ContactGuard
+    guard = ContactGuard(a.contact_guard_n, G1_JOINT_NAMES, a.run/'loop'/'contact-guard.jsonl') if a.contact_guard_n else None
+
+    def hand_contact_state():
+        """[left, right] contact force (N) with non-robot bodies, and the objects (root body names) each touches."""
+        per = [{}, {}]
+        objs = [{}, {}]
+        for k in range(d.ncon):
+            c = d.contact[k]
+            b1, b2 = int(m.geom_bodyid[c.geom1]), int(m.geom_bodyid[c.geom2])
+            for i in range(2):
+                if b1 in hand_trees[i] and m.body_rootid[b2] != robot_root:
+                    mine, other, sign = b1, b2, -1.
+                elif b2 in hand_trees[i] and m.body_rootid[b1] != robot_root:
+                    mine, other, sign = b2, b1, 1.
+                else:
+                    continue
+                mujoco.mj_contactForce(m, d, k, force6)
+                world = np.asarray(c.frame).reshape(3, 3).T @ force6[:3]
+                per[i][mine] = per[i].get(mine, 0.)+sign*world
+                name = m.body(int(m.body_rootid[other])).name or 'world'
+                objs[i][name] = objs[i].get(name, 0.)+abs(float(force6[0]))
+        forces = [float(sum(np.linalg.norm(v) for v in per[i].values())) for i in range(2)]
+        touch = {side: {'force_n': forces[i], 'objects': sorted(n for n, f in objs[i].items() if f >= TOUCH_N)}
+                 for i, side in enumerate(SIDES)}
+        return forces, touch
     camera_id = m.camera(a.camera).id
     mujoco.mj_forward(m, d)
 
@@ -270,6 +332,11 @@ def main():
 
     def capture(now):
         nonlocal renderer
+        if a.blank_capture:
+            path = run/'loop'/f'capture-{len(captures):03d}.npz'
+            np.savez_compressed(path, rgb=np.zeros((1, 1, 3), np.uint8), time=now, camera_name=a.camera, renderer='blank')
+            captures.append(str(path))
+            return {'capture_path': str(path), 'time': now, 'camera_name': a.camera}
         width, height = a.capture_size
         if renderer is None:
             renderer = mujoco.Renderer(m, height, width)
@@ -337,7 +404,10 @@ def main():
                 'box_pos': d.xpos[box_id].tolist(), 'box_quat': d.xquat[box_id].tolist(),
                 'gripper_command': [int(h >= .5) for h in hands]}
 
-    post(a.port, '/reset', {'seed': a.seed})
+    told = post(a.port, '/reset', {'seed': a.seed})
+    if (told.get('switches') or {}) != switches:
+        raise SystemExit(f"the loop's switches {told.get('switches')} differ from the bridge's {switches}")
+    contact = hand_contact_state() if contacts_on else None
     requests = 0
     while True:
         s = sample()
@@ -346,6 +416,8 @@ def main():
             truth = {'frame': 'world: x, y on the floor, z up, metres; yaw counter-clockwise from +x', 'time': s['time'],
                      'objects': objects() if a.truth == 'commander' else []}
             payload = {'observation': {'oracle_history': pending.copy(), 'scene_truth': truth}}
+            if switches:
+                payload['observation']['hand_contact'] = contact[1]
             if state['capture_next']:
                 payload['observation']['vision'] = capture(s['time'])
             begin = time.perf_counter()
@@ -357,9 +429,12 @@ def main():
             state['capture_next'] = bool(loop.get('capture'))
             if loop.get('end') and state['loop_end_step'] is None:
                 state['loop_end_step'] = state['steps']
-            queue.extend(response['action_chunk'])
+            queue.extend((row, loop.get('active')) for row in response['action_chunk'])
         begin = time.perf_counter()
-        root, quat, joints_g1, bits = decoder.step(queue.popleft(), d.qpos[:2], d.qpos[3:7])
+        row, active = queue.popleft()
+        root, quat, joints_g1, bits = decoder.step(row, d.qpos[:2], d.qpos[3:7])
+        if guard is not None:
+            joints_g1 = guard.apply(active, joints_g1)
         newest = (root, quat, joints_g1)
         frames.append((root, quat, joints_g1[heft_from_g1]))
         ref = Reference(*(np.array([f[k] for f in frames]) for k in range(3)))
@@ -372,6 +447,16 @@ def main():
                                                          left_hand_q=left_q, right_hand_q=right_q))
         timing.append(time.perf_counter()-begin)
         state['steps'] += 1
+        if contacts_on:
+            contact = hand_contact_state()
+            if guard is not None:
+                stops = guard.observe(state['steps']/sh.RATE, active, [h >= .5 for h in hands], contact[0],
+                                      d.qpos[qadr][g1_from_heft], d.xpos[wrist_ids])
+                if stops:   # HEFT tracks the frame LAG steps back: hold the arm in the frames already decoded too
+                    first = max(0, len(frames)-1-LAG)
+                    guard.hold_frames([e['side'] for e in stops], [frames[k][2] for k in range(first, len(frames))],
+                                      heft_names)
+                    guard.hold_frames([e['side'] for e in stops], [newest[2]], G1_JOINT_NAMES)
         state['min_z'] = min(state['min_z'], float(d.qpos[2]))
         tilt = float(np.degrees(np.arccos(np.clip(quat_to_matrix(d.qpos[3:7])[2, 2], -1, 1))))
         state['max_tilt'] = max(state['max_tilt'], tilt)
@@ -389,8 +474,14 @@ def main():
             'tracked_root': np.r_[ref.root_pos[r], ref.root_quat[r]].round(4).tolist(), 'hands': hands.tolist(),
             'box': d.xpos[box_id].round(4).tolist(), 'box_quat': d.xquat[box_id].round(4).tolist(),
             'wrists': d.xpos[wrist_ids].round(4).tolist(), 'hand_box_contacts': hand_contacts(),
-            'reward': round(float(reward), 4), 'success': bool(terminated)})+'\n')
+            'reward': round(float(reward), 4), 'success': bool(terminated),
+            **({'hand_force_n': [round(f, 3) for f in contact[0]],
+                'hand_touch': {side: contact[1][side]['objects'] for side in SIDES},
+                'guard_stopped': guard.stopped if guard is not None else []} if contacts_on else {})})+'\n')
         if state['success_step'] is not None or state['steps'] >= a.max_steps:
+            break
+        if (a.stop_after_loop_end_s is not None and state['loop_end_step'] is not None
+                and state['steps'] >= state['loop_end_step']+a.stop_after_loop_end_s*sh.RATE):
             break
     steps_log.close()
     loop_summary = run/'loop'/'summary.json'
@@ -413,7 +504,8 @@ def main():
            'requests': requests, 'wall_s_per_control_step': float(np.mean(timing)),
            'wall_s_waiting_on_loop_total': float(np.sum(waits)), 'captures': len(captures),
            'grips': {k: v.tolist() for k, v in grips.items()}, 'isaacsim_imported': 'isaacsim' in sys.modules,
-           'isaac_camera_shift_in_torso_m': cam_shift.get('shift'), 'isaac_K': cam_shift.get('isaac_K')}
+           'isaac_camera_shift_in_torso_m': cam_shift.get('shift'), 'isaac_K': cam_shift.get('isaac_K'),
+           **({'switches': switches, 'guard_stops': len(guard.events) if guard is not None else 0} if contacts_on else {})}
     (run/'bridge-summary.json').write_text(json.dumps(out, indent=1))
     print(json.dumps(out), flush=True)
     env.close()
