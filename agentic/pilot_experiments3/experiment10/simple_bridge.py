@@ -57,8 +57,10 @@ Experiment 3-11 (all off by default; with all off nothing differs from before):
   ``--grip-hold``   reports each hand's contacts to the loop (``hand_contact`` in the request; the planner's grip hold
                     reads it, never the commander). The server must run with ``--grip-hold``.
   ``--hand-force-log``  only logs each hand's contact force per step (no switch), for setting the threshold.
-  With any of these, every ``bridge-steps.jsonl`` row has ``hand_force_n`` [left, right], ``hand_touch`` (objects each
-  hand touches) and ``guard_stopped`` (hands stopped by the guard). The force of a hand: for each link under
+  With any of these, every ``bridge-steps.jsonl`` row has ``hand_force_n`` [left, right], ``hand_touch`` (the bodies each
+  hand touches, the world body included) and ``guard_stopped`` (hands stopped by the guard). The loop's ``hand_contact``
+  names only bodies that can move (a free joint: the box), so the grip hold never takes the table for a held object
+  (2026-12-13: replaying the development episode BendPick demo 144, both closed fists on the table read as "holding"). The force of a hand: for each link under
   ``<side>_wrist_yaw_link``, the vector sum of its contact forces with bodies not of the robot (the floor and the tables
   are the world body), the norms summed over the links.
   ``--blank-capture``   a capture writes a 1 x 1 black image and no render (for a commander that needs the capture
@@ -263,6 +265,8 @@ def main():
                 out.add(i)
         return out
     hand_trees = [subtree(m.body(f'{s}_wrist_yaw_link').id) for s in SIDES]
+    movable = {m.body(b).name for b in range(1, m.nbody) if m.body_rootid[b] == b and m.body_jntnum[b] > 0
+               and m.jnt_type[m.body_jntadr[b]] == mujoco.mjtJoint.mjJNT_FREE and b != robot_root}
     force6 = np.zeros(6)
     from kimodo_vla.agent.contact_guard import TOUCH_N, ContactGuard
     guard = ContactGuard(a.contact_guard_n, G1_JOINT_NAMES, a.run/'loop'/'contact-guard.jsonl') if a.contact_guard_n else None
@@ -287,7 +291,8 @@ def main():
                 name = m.body(int(m.body_rootid[other])).name or 'world'
                 objs[i][name] = objs[i].get(name, 0.)+abs(float(force6[0]))
         forces = [float(sum(np.linalg.norm(v) for v in per[i].values())) for i in range(2)]
-        touch = {side: {'force_n': forces[i], 'objects': sorted(n for n, f in objs[i].items() if f >= TOUCH_N)}
+        touched = [sorted(n for n, f in objs[i].items() if f >= TOUCH_N) for i in range(2)]
+        touch = {side: {'force_n': forces[i], 'objects': [n for n in touched[i] if n in movable], 'all': touched[i]}
                  for i, side in enumerate(SIDES)}
         return forces, touch
     camera_id = m.camera(a.camera).id
@@ -476,7 +481,7 @@ def main():
             'wrists': d.xpos[wrist_ids].round(4).tolist(), 'hand_box_contacts': hand_contacts(),
             'reward': round(float(reward), 4), 'success': bool(terminated),
             **({'hand_force_n': [round(f, 3) for f in contact[0]],
-                'hand_touch': {side: contact[1][side]['objects'] for side in SIDES},
+                'hand_touch': {side: contact[1][side]['all'] for side in SIDES},
                 'guard_stopped': guard.stopped if guard is not None else []} if contacts_on else {})})+'\n')
         if state['success_step'] is not None or state['steps'] >= a.max_steps:
             break

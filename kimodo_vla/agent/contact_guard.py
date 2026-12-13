@@ -14,7 +14,8 @@ everything that is not the robot; the norms are summed over the links (Arena's c
 net force).
 
 Grip hold (the planner side, ``KinematicPlanner`` setting ``grip_hold``; the helpers below): while both hands are
-closed and both touch the same non-robot object (``hand_contact``, reported by the simulator), the planner keeps the
+closed and both touch the same non-robot object that can move (``hand_contact``, reported by the simulator: the
+box, never a table), the planner keeps the
 two wrists pressed together. At the moment a close command ends, if that holds, both wrists move inward along the
 line between them by ``grip_hold_inward_m`` each (experiment 3's carrying rule, ``exp3_scripted.held_move``: the
 first batch's squeeze 0.025 + hold_extra 0.01). Every hand_pose while it holds is carried out as a translation of both
