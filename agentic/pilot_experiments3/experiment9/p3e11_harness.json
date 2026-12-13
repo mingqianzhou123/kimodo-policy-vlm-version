@@ -1,0 +1,14 @@
+{
+  "_about": "Experiment 3-11 step 1 on Arena (README of experiment 9, section on experiment 11): experiment 5's configuration (the self-perception cell vision_codex lives there; budgets, tasks, planner section unchanged, by extends) plus 3-10's replay command source. The two switches are not set here: they are the server's --contact-guard-n / --grip-hold and the simulator's KVLA_CONTACT_GUARD_N / KVLA_GRIP_HOLD.",
+  "extends": "../../pilot_experiments2/experiment5/exp5_harness.json",
+  "commanders": {
+    "replay": {
+      "kind": "ladder",
+      "file": "../experiment11/exp11_replay.py",
+      "planner": {
+        "name": "hitch"
+      },
+      "_about": "Replays the body commands of the episode in $KVLA_REPLAY_FROM, in order, unchanged (3-10's exp11_replay.py); the planner section as vision_codex's (name hitch over the shared section)."
+    }
+  }
+}
