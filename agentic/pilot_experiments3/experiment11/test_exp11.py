@@ -321,3 +321,29 @@ def test_replay_source_from_a_folder_or_a_map(tmp_path):
     assert source_for('/x/runs/exp11-r2', env) == '/src/b'
     with pytest.raises(KeyError):
         source_for('/x/runs/exp11-r3', env)
+
+
+# ---- step 2: the model the Codex CLI reports --------------------------------------------------------------------
+def test_codex_records_the_model_the_cli_reports(tmp_path):
+    from PIL import Image
+    from kimodo_vla.vlm import backends
+
+    class Done:
+        def __init__(self, stdout):
+            self.stdout, self.stderr, self.returncode = stdout, '', 0
+
+    def run(command, **kw):
+        if command[1] == '--version':
+            return Done('codex-cli 0.174.0\n')
+        assert command[command.index('-m')+1] == 'gpt-6.2-astra'
+        Path(command[command.index('-o')+1]).write_text('{"type": "done"}')
+        events = [{'type': 'thread.started', 'session': {'model': 'gpt-6.2-astra'}},
+                  {'type': 'turn.started'},
+                  {'type': 'item.completed', 'item': {'type': 'agent_message', 'text': '{"type": "done"}'}},
+                  {'type': 'turn.completed', 'usage': {'input_tokens': 1, 'output_tokens': 1}}]
+        return Done('\n'.join(json.dumps(e) for e in events))
+    record = backends.CodexCliBackend({'model': 'gpt-6.2-astra', 'reasoning_effort': 'medium'}, run=run).generate(
+        Image.new('RGB', (4, 4)), 'prompt', 400)
+    assert record['model_version'] == 'gpt-6.2-astra' and record['reported_models'] == ['gpt-6.2-astra']
+    assert record['event_types'] == ['item.completed', 'thread.started', 'turn.completed', 'turn.started']
+    assert backends.model_names([{'a': {'model_slug': 'x'}}, {'model': 'y', 'other': 'z'}]) == {'x', 'y'}
