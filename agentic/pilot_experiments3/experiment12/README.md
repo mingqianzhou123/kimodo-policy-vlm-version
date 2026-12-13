@@ -200,4 +200,19 @@ HANDLING AN OBJECT
 
 - 文件包（开发机，不含录像）：`/root/workspace/humanoidVLA/_local/bundles/p3e12-fcx-20261213-2337.tar.gz`，1,891,552,111 字节，sha256 `9d6fd5d48dcf05f4a4419d32c06b3dab123b1e6c41fa686168f83776fc87c8d5`。里面是 30 个回合文件夹（每个约 90 MB：执行日志约 40 MB、每次调用的相机截图约 50 MB）、挪走的 g0r07 第一次、冒烟、驱动日志和脚本、上面四个读数文件。没取到 Mac。
 
-（“只给操作原则”那一格在跑，结果另节。）
+### 只给操作原则（`pcx`）：Codex 额度用完，按规矩全停（12-14 03:04，没有计分）
+
+- 停止的原话（开发机驱动日志 `_local/runs/p3e12p.log`，12-14 03:04:51）：
+  - `WATCH failed Codex calls: 2 not network-only 2 network drops in 10 min 2 | first: exit 1: You’ve hit your usage limit. Visit https://chatgpt.com/settings/usage to purchase more credits or try again at Dec 20th, 2026 12:49 AM.`
+  - `STOP: a Codex failure that is not a network drop, or 3 drops in 10 minutes - stopping the runner and the running episodes`
+  - `STOP during pcx | calls 1295`
+- 跑完的 28 个（这 28 个里没有失败的调用）：g0r00–g0r09、g1r00–g1r09、g2r00–g2r05。
+- 跑到一半的 2 个，各撞上一次额度报错，不能计分：
+  - g2r06：第 36 次调用失败（前 35 次正常）；
+  - g2r07：第 24 次调用失败（前 23 次正常）。
+  - 两个文件夹（连同 `.lock`）原样留在 `_local/runs`，没挪。
+- 没开始的 2 个：g2r08、g2r09。
+- 调用计数：驱动记 1,295 次，和 30 个文件夹里 `vision.jsonl` 的行数一致；其中身体指令（`vlm.jsonl`）1,010 次，其余是测距；包括那 2 次失败。
+- 03:07 查过：我起的进程都已退出，卡 3 空（1 MiB），保活在跑（`xiancun` RUNNING，pid 2749，03:07:20 查）。没有重开，没有重新登录，没有买额度，没有碰 `auth.json`。
+- 这一格的成败、联合判读和描述读数一个都没算、没看。怎么收尾（等额度恢复补跑 4 个，还是别的）等总控转达用户的决定。
+
