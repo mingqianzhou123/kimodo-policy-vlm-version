@@ -94,8 +94,8 @@ def box_row(run, tools):
     row['ep'] = f'g{m[1]}r{m[2]}' if m else run.name
     row['staged_reached_full'] = bool(staged(episode, tools['lifted_m'])[1])
     row['staged_reached_cut'] = bool(judged['cut']['reached_placement'])
-    # no summary.json (older reference runs, 3-3): the end reason was not logged, so this cannot be read
-    row['said_done_correctly'] = (None if not summary else
+    # said done but no logged moment (3-3's reference runs have no done.json), or no summary: cannot be read
+    row['said_done_correctly'] = (None if (not summary or (said and td is None)) else
                                   bool(settled and said and td is not None and td >= settled_at-1e-9))
     # ---- reconciliation readings (README step 2) ----
     rec = {}
@@ -352,7 +352,7 @@ def segment_table(cells):
     def cell(rs, f, label):
         n_yes = sum(1 for r in rs if f(r))
         n_none = sum(1 for r in rs if f(r) is None) if label.startswith('正确说了完成') else 0
-        return f'{n_yes}（{n_none} 个读不了：日志没记结束原因）' if n_none else str(n_yes)
+        return f'{n_yes}（{n_none} 个读不了：没记说完成的时刻）' if n_none else str(n_yes)
     for label, f in rows:
         out.append(f'| {label} | ' + ' | '.join(cell(cells[n], f, label) for n in names) + ' |')
     return '\n'.join(out)
