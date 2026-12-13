@@ -1259,6 +1259,61 @@ Codex 第 1 级（`ladder1_codex`，T2M-PLUS）
 
 **不看、不调**：评测回合上只跑 (a)–(c)，不根据它们的结果改门槛或代码。每回合一行的表留在开发机 `_local/runs/` 下，数写进这里。基础设施故障（仿真崩、显存不够没出结果）按 3-9 的办法原样重跑，每个回合最多 2 次，逐个写明；其余不重跑、不挑回合。
 
+### 五、第 2 步：开着两个开关重跑“自己看位置”（调 Codex；用户 12-13 14:0x“第二步也批准”，总控转告）
+
+**什么时候开**：(a) ≥ 27/30、(b) 一致 ≥ 27/30 都过了，而且 (c) 的数已经提交。任何一条不过就停下报总控，不开。(c) 没有过线标准，不拦第 2 步。第 3 步（两个开关拆开各跑一格）没有批准，不开。
+
+**原来那一格 / 这一格的设置对照**（12-13 14:10–14:40 从实验 5 的记录 PR #27 `claude/exp5-split-causes-b6a375` 9a8b963 的 README、T2M-PLUS 上那一格的 30 个运行文件夹、驱动 `_local/scratch-exp5/vision_driver7p.py` 和驱动日志 `_local/runs/exp5-codex.log` 读出来的）：
+
+| 项 | 原来那一格（`vision_codex`，`vscx`，12-10 20:46–23:15） | 这一格 | 一样吗 |
+|---|---|---|---|
+| 指令来源 | `vision_codex`（`exp5_harness.json` 里的条目，`exp5_arms.py` 的 `VisionCommander`，`vlm: codex_gpt`，`vision: true`） | 同一个条目，只加 3-10 的两个开关 | 只差开关 |
+| 代码 | `_local/worktrees/exp5`，7b19594（`run.json` 的 `git_commit`，`git_dirty: false`） | 3-10 的提交（到了以后写）。开跑前把这一格用到的每个文件和 7b19594 逐个比，列出差别；差别超出“两个开关、默认关”就停下报总控 | 待查 |
+| 提示词 | `vision-prompt.txt`，sha256 `3395cbd4…ccc87f`（由 `exp5_vision.vision_template` 生成），冻结那一页 c7dfe88 | 同一个文件，开跑前核 sha256，一个字不改 | 待核 |
+| 任务句 | `Pick up the box from the table and put it on the shelf.`，加放哪一层那句 `The box goes on the shelf's second board from the floor (the board just above the lowest one).`（`loop/meta.json`） | 同 | 待核 |
+| 物体真值 | 不给（观测里去掉 box、table、shelf、shelf_target_layer）；给头部相机彩色图、相机内参和按 `d435_link` 算的位姿、测距（`COMMAND_VISION=1`，启动器设） | 同 | 待核 |
+| 模型 | gpt-6.2-astra，推理档位 medium，经 Codex CLI（`codex exec --ephemeral --skip-git-repo-check -s read-only --json -c model_reasoning_effort="medium" -m gpt-6.2-astra`，超时 300 s）；1113 次调用的记录里 `model_version` 全是 gpt-6.2-astra、`reasoning_effort` 全是 medium | 同；配置里显式写死，不用命令行默认值 | 待核 |
+| Codex 程序 | `_local/tools/codex/codex`，codex-cli 0.174.0，sha256 `3ad531ae…44c1f`（npm 镜像那份） | 同一个文件（12-13 查：sha256 相同） | 一样 |
+| 登录 | `CODEX_HOME=/root/workspace/humanoidVLA/_local/codex-home`，用户的 ChatGPT 订阅，里面没有 `config.toml`；驱动开跑前查 `codex login status` | 同；不用 `/root/.codex` | 待核 |
+| 按量付费的密钥 | 那时 `env.local.sh` 里的 `OPENAI_API_KEY`、`GEMINI_API_KEY` 是空的（12-13 查：两个工作副本里都空）；1113 次调用 `cost_usd` 全空 | 从子进程环境里去掉（`env -u`） | 一样（都没有） |
+| 代理出口 | 驱动开跑前查：出口 US，节点 `🇺🇲 美国Z02 \| IEPL \| x1.5`；节点看守全程没看到变化 | 只查不改。12-13 14:1x 查：节点仍是这一个；出口要等驱动环境里设上代理变量后再查 | 待核 |
+| 回合 | 固定 30 个，`exp3eval-pp_box-episodes-sub30.json`，sha256 `6a03ffc4…` | 同 | 一样 |
+| 限值 | 指令 40 条、调用 60 次、连续拒收 3 次；测距每回合 30 次、每次 8 个像素、连续 3 次；走路 ≤ 1.9 m，骨盆 0.4–0.79 m；回复 ≤ 400 token | 同 | 待核 |
+| 运行参数 | `exp3_run.py --config agentic/pilot_experiments2/experiment5/exp5_harness.json --prefix exp5 --task pp_box --commander vision_codex --tag vscx --steps 7000 --gpus 1 1 2 2 --episodes …sub30.json --formal -- --tracker heft --after-success-steps 1500 --gpu-min-free-mib 16384 --done-tail-s 6`（没有 `--refusals`） | 同一条，只换标签和卡、加开关 | 只差标签、卡、开关 |
+| 判定 | 冻结的判定程序；主读法截在说完成那一刻，带 6 s 的并列报 | 同 | 一样 |
+| 机器 | T2M-PLUS，卡 1、2，每张 2 个回合（同时 4 个） | T2M-PLUS，**同时最多 2 个**（总控定，3-10 可能同时在跑） | 不一样（并行数） |
+| 掉线的处理 | 只因断网失败的调用：那个回合移到 `infra-failed/` 原样重跑，最多 3 轮；10 分钟内 3 次断网或任何别的失败全停 | 同；另加：调用总数到 1,800 次停 | 加了上限 |
+| DDS 域 | **记录里读不出来**（驱动没设，`run.json` 和启动日志里都没有） | 开跑前挑机器上没人用的一个 | 读不出来 |
+| 驱动的环境变量 | **原来起驱动的那条命令没留下**：代理变量、`CODEX_BIN`、`CODEX_HOME` 是起驱动的 shell 里设的，驱动文件里没有。能读到的只有驱动日志里查出的结果（出口 US、节点、登录、版本、`CODEX_HOME`） | 写成启动脚本放 `_local/runs/`，开跑前同样查出口、节点、登录、版本、`CODEX_HOME` | 读不出原样，只能比查出的结果 |
+
+最后两项读不出来，已报总控。DDS 域只隔开同时跑的仿真，驱动环境按查出的结果对齐；这两项总控回话前不开第 2 步。
+
+**先冒烟**：开发布局 90012 上跑 1 个回合（原来那一格的开发检查也用这个布局；90002–90011 是“写程序”格的样例和练习，不用）。不算结果，只修跑不通的毛病。冒烟时另看一眼 Codex 的 JSON 输出里有没有它自己报的模型名。
+
+**模型锁定**：日志里的 `model_version` 是我们传给 `-m` 的值，不是服务端回报的；Codex 自己的 `CODEX_HOME` 里也没有记录（`logs_2.sqlite`、`state_5.sqlite` 的会话表都是空的，因为用 `--ephemeral`）。所以按三条核对：
+- 开跑前 `models_cache.json`（Codex 自己从服务端取的模型表）里还有 gpt-6.2-astra（12-12 18:29 取的表里有，没有 6.3）；
+- 跑完核每次调用的 `model_version`、`reasoning_effort`；
+- 如果服务端不认这个名字，Codex 会报错，按“任何别的 Codex 失败”全停。
+
+6.2 指定不了、或者哪一条显示用的不是它，就全停报总控，不用别的模型顶上。
+
+**事先写定怎么判**（总控原文）：
+- 逐回合配对的精确 McNemar（双侧），对照是原来那一格的逐回合成败：截在说完成 1/30（只有 g0r09），带 6 s 3/30（g0r09、g1r03、g1r07）。
+- 主读法是截在说完成。提高 ≥ 25 个百分点、并且 p < 0.01，写“有用”，否则写“说明不了”。带 6 s 的并列报。
+- 机制读数，用失败重读同一套程序（`p3e9_xtask.py`，同一个提交）：
+  - 到了接触的回合里，合手前箱子被拨动的个数（转 > 45° 或平移 > 9.95 cm）；
+  - 碰到了没拿住（3b）的个数；
+  - 六类归因；
+  - 抬起后 1 s 每只手的力落在五格的哪一档（同上面 (c) 的档）；
+  - “碰到就停”和“保持夹紧”各触发了多少次。
+- 弱点照实写：对照格是 12-10 跑的，不是同时跑的；单次运行；并行数不一样；DDS 域和驱动环境只能比查出的结果。
+
+**用量和全停**：
+- 预计约 1,200 次调用（原来那一格是 1113 次 + 测距 346 次，共 1459 次回复），上限 1,800 次，到上限停下报总控。
+- 断网、或者任何别的 Codex 失败（用量限制、限流、登录失效），按上表“掉线的处理”。ssh 断不算断网。
+- 代理只查不改，不重载、不重启、不换节点。不碰 `/root/.codex` 和用它的进程（T2M-PLUS 上 61166 等，不是我们的）。
+- 登录文件、代理订阅地址、代理控制密钥不显示、不进日志和提交。
+
 ## 原始文件包
 
 都在 T2M-PLUS-2 的 `_local/bundles/` 下，只有文本文件（不含录像）。
