@@ -26,7 +26,7 @@ def main(path, specs):
     data = json.load(open(path))
     for spec in specs:
         cell, prefix = spec.split('=', 1)
-        c, ex = collections.Counter(), collections.defaultdict(list)
+        c, ex, kinds = collections.Counter(), collections.defaultdict(list), collections.Counter()
         rows = data[cell]
         dropped = [r for r in rows if str(r['A'].get('cause_v2', '')).startswith('4')]
         for r in dropped:
@@ -56,10 +56,23 @@ def main(path, specs):
             hands = med('left_n') + med('right_n')
             key = (rel['running']['cat'], 'open cmd' if opened else 'no open cmd', where,
                    'over layer' if over else '-', 'hands touch' if hands >= 1 else 'hands off')
+            ext = med('external_n')
+            if dz < -30:
+                kind = 'a floor'
+            elif hands >= 1 and ext < 1:
+                kind = 'b still in the hands, below 5 cm'
+            elif hands >= 1:
+                kind = 'c on a surface, hands still squeezing'
+            elif rel['running']['cat'] in ('放低', '骨盆高度', '张手'):
+                kind = 'd on a surface, hands off, while lowering'
+            else:
+                kind = 'e on a surface, hands off, during ' + rel['running']['cat']
+            kinds[kind] += 1
+            key = (kind,) + key
             c[key] += 1
             ex[key].append(f"{r['ep']}@{t0:.1f}(dz {dz:+.0f}, board {gap:+.0f} cm, ext {med('external_n'):.1f}, hands {hands:.1f}, other {med('robot_other_n'):.1f} N"
                            + (f", open +{op[0]:.1f}s" if op else '') + ')')
-        print(f'== {cell}: dropped (A, cause v2 = 4) {len(dropped)} of {len(rows)}')
+        print(f'== {cell}: dropped (A, cause v2 = 4) {len(dropped)} of {len(rows)} | ' + ', '.join(f'{k} {v}' for k, v in sorted(kinds.items())))
         for k, v in c.most_common():
             print(v, k, ex[k])
 
