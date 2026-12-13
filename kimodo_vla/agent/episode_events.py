@@ -376,6 +376,7 @@ def episode_events(fr, commands, refused, *, rest, quat0, lift_a_m, hands, singl
     lift_idx = {x['index'] for x in row['lifts']}
     first = first_lift_311(fr, cmds, row['t_c'], hands_c) if (close_measured is not False) else None
     row['first_lift'] = first
+    row['single_hand'] = single_hand
     row['both_closed_ever'] = bool(fr.closed[:, list(hands)].all(axis=1).any()) if not single_hand else bool(fr.closed.any())
 
     # held rules
@@ -489,9 +490,18 @@ def direct_cause_v2(row, name):
     if row['fall_time'] is not None:
         return '1 摔倒'
     if not row['both_closed_ever']:
-        return '2 两手从没同时合上'
+        return '2 手从没合上' if row.get('single_hand') else '2 两手从没同时合上'
     if not r['ever']:
         return '3 合上了但从没拿着'
+    if row.get('no_placement'):   # SIMPLE pick tasks: no placing step; success = the official lift
+        if row['success'].get('cut'):
+            return '0 成功'
+        last = r['segments'][-1]
+        if last['to_end']:
+            return '6p 到结束还拿着，没到官方成功'
+        if last['how'] == '手合着、物体没了':
+            return '4 掉了（最后一段手合着、物体没了，之后没再拿着）'
+        return '5p 自己张手放下了'
     settled = row['settle'].get('settled')
     if settled:
         return '8 放稳了，截断判定没成' if not row['success'].get('cut') else '0 成功'
@@ -558,9 +568,18 @@ def direct_cause(row, name):
     if row['fall_time'] is not None:
         return '1 摔倒'
     if not row['both_closed_ever']:
-        return '2 两手从没同时合上'
+        return '2 手从没合上' if row.get('single_hand') else '2 两手从没同时合上'
     if not r['ever']:
         return '3 合上了但从没拿着'
+    if row.get('no_placement'):   # SIMPLE pick tasks: no placing step; success = the official lift
+        if row['success'].get('cut'):
+            return '0 成功'
+        last = r['segments'][-1]
+        if last['to_end']:
+            return '6p 到结束还拿着，没到官方成功'
+        if last['how'] == '手合着、物体没了':
+            return '4 掉了（最后一段手合着、物体没了，之后没再拿着）'
+        return '5p 自己张手放下了'
     last = r['segments'][-1]
     reached = r['reached']
     if not last['to_end'] and last['how'] == '手合着、物体没了':

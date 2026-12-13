@@ -207,6 +207,66 @@ def hammer_row(run, exp6):
     return row
 
 
+# ---- SIMPLE (3-10) -----------------------------------------------------------------------------
+def simple_frames(steps, fall_step):
+    """bridge-steps.jsonl -> Frames. Hand closed = hand bit >= 0.5; touch = a link of that hand in the box's contact
+    list; force only when the run logged ``hand_force_n`` (3-11 switches), else none; no external / other-body
+    force, so B2 is not read (None)."""
+    side_of = lambda name: 0 if name.startswith('left') else (1 if name.startswith('right') else None)
+    touch = [[any(side_of(n) == h for n in (s.get('hand_box_contacts') or [])) for h in (0, 1)] for s in steps]
+    has_force = all('hand_force_n' in s for s in steps)
+    return ev.Frames(
+        t=[s['time'] for s in steps], closed=[[v >= .5 for v in s['hands'][:2]] for s in steps],
+        wrist=[s['wrists'][:2] for s in steps], obj=[s['box'] for s in steps], quat=[s['box_quat'] for s in steps],
+        yaw=[ev.yaw_of(s['root'][3:7]) for s in steps], force=[s['hand_force_n'][:2] for s in steps] if has_force else None,
+        touch=touch, fallen=[fall_step is not None and s['step'] >= fall_step for s in steps],
+        arena=[bool(s.get('success')) for s in steps])
+
+
+def simple_row(run, bounds):
+    """README "SIMPLE": one hand holds (any one); A = a closed hand + box >= 5 cm up (3-10's lift); success = the
+    official success within the official step limit (bridge-summary.json, as 3-10 counts it). The episode stops at the
+    official success, so a successful episode's log ends there. Placement area only in the carry task (basket bounds)."""
+    from kimodo_vla.agent.episode_log import load_episode
+    from kimodo_vla.agent.judge import refused
+    run = Path(run)
+    episode = load_episode(run)
+    summ = json.loads((run/'bridge-summary.json').read_text())
+    steps = [json.loads(l) for l in (run/'bridge-steps.jsonl').read_text().splitlines() if l.strip()]
+    fr = simple_frames(steps, summ.get('fall_step'))
+    rest = float(fr.obj[0][2])
+    b = (bounds or {}).get(run.name)
+    carry = 'Pick' not in summ.get('env_id', '')
+    reached_fn = None
+    if carry and b is not None:
+        reached_fn = lambda p: bool(b['basket_min'][0] <= p[0] <= b['basket_max'][0]
+                                    and b['basket_min'][1] <= p[1] <= b['basket_max'][1])
+    ok = bool(summ.get('success_by_official_max'))
+    loop_summary = episode.get('summary') or summ.get('loop_summary') or {}
+    said = loop_summary.get('end_reason') == 'commander_done'
+    td = loop_summary.get('done_time') if said else None
+    done = {'said': said, 'time': td, 'end_reason': loop_summary.get('end_reason') or 'unknown'}
+    # carry: "settled" = the official success (box in the basket ends the episode); pick tasks have no placing step
+    settle = {'settled': ok if carry else False, 'settled_at': float(fr.t[-1]) if (carry and ok) else None, 'openings': []}
+    row = ev.episode_events(fr, episode['commands'], refused, rest=rest, quat0=fr.quat[0], lift_a_m=.05,
+                            hands=(0, 1), single_hand=True, reached_fn=reached_fn, settle=settle, done=done,
+                            success={'cut': ok, 'tail': ok, 'cut_link': 'success' if ok else 'fail', 'tail_link': None},
+                            close_measured=True)
+    row['run'] = run.name
+    row['ep'] = run.name
+    row['task'] = summ.get('env_id')
+    row['no_placement'] = not carry
+    row['staged_reached_full'] = row['staged_reached_cut'] = bool(row['A'].get('reached'))
+    row['said_done_correctly'] = bool(said and ok) if carry else None
+    row['official'] = {k: summ.get(k) for k in ('success_step', 'official_max_steps', 'lift_5cm_step', 'max_box_lift_m',
+                                                'fell', 'fall_step', 'steps')}
+    for name in ('A', 'B'):
+        row[name]['cause'] = ev.direct_cause(row, name)
+        row[name]['cause_v2'] = ev.direct_cause_v2(row, name)
+    row['reconcile'] = {}
+    return row
+
+
 # ---- tables ------------------------------------------------------------------------------------
 def runs_of(pattern):
     return sorted(p for p in glob.glob(pattern) if Path(p, 'loop').is_dir() and EPISODE.search(Path(p).name))
@@ -378,7 +438,8 @@ def reconcile(rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('task', choices=['box', 'hammer'])
+    ap.add_argument('task', choices=['box', 'hammer', 'simple'])
+    ap.add_argument('--bounds', help="SIMPLE carry: 3-10's eval-basket-bounds.json")
     ap.add_argument('--exp6', help="3-6's exp6_check.py (hammer)")
     ap.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'GLOB'), required=True)
     ap.add_argument('--out', required=True)
@@ -389,12 +450,16 @@ def main():
     if args.task == 'box':
         tools = box_tools()
         read = lambda r: box_row(r, tools)
-    else:
+    elif args.task == 'hammer':
         exp6 = load_exp6(args.exp6)
         read = lambda r: hammer_row(r, exp6)
+    else:
+        bounds = json.loads(Path(args.bounds).read_text()) if args.bounds else {}
+        read = lambda r: simple_row(r, bounds)
     cells = {}
     for name, pattern in args.cell:
-        runs = runs_of(pattern)
+        runs = runs_of(pattern) if args.task != 'simple' else sorted(
+            p for p in glob.glob(pattern) if Path(p, 'bridge-steps.jsonl').is_file())
         cells[name] = [read(r) for r in runs]
         print(f'# {name}: {len(runs)} episodes', file=sys.stderr)
     Path(args.out).write_text(json.dumps(plain(cells), ensure_ascii=False, indent=1))
