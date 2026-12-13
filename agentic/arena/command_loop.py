@@ -336,11 +336,49 @@ class Hooks:
         cpu = lambda x: x[0].detach().cpu().numpy().copy()
         path = self.run/'loop'/f'capture-{self.captures:03d}.npz'
         now = float(self.env.sim.current_time)
+        extra = self.vision_extras(camera, data, cpu) if os.environ.get('COMMAND_VISION') == '1' else {}
         np.savez_compressed(path, rgb=cpu(data.output['rgb'])[..., :3], K=cpu(data.intrinsic_matrices),
                             camera_position=cpu(data.pos_w), camera_rotation=rotation_wxyz(cpu(data.quat_w_ros)),
-                            time=now, camera_name=name, camera_convention='ros_optical')
+                            time=now, camera_name=name, camera_convention='ros_optical', **extra)
         self.captures += 1
         return {'capture_path': str(path), 'time': now, 'camera_name': name}
+
+    def vision_extras(self, camera, data, cpu):
+        """Experiment 5's "see the positions yourself" cell (``COMMAND_VISION=1``, set by the launcher only for a
+        commander with ``vision``): the depth image and the camera's pose at this instant. The pose the camera itself
+        reports (``pos_w`` / ``quat_w_ros``) stays at the spawn pose while the robot moves (seen in the logs; see also
+        ``pointing_capture.camera_mount``), so the pose here is the measured pose of the body the camera hangs on
+        (``d435_link``, else ``torso_link``) times the camera's fixed offset from that body, read once from the scene
+        description (both prims at the same instant, so the ratio is the mount). Only the robot's own state is used."""
+        robot = self.env.scene['robot']
+        if getattr(self, 'camera_mount', None) is None:
+            import omni.usd
+            from pxr import Usd, UsdGeom
+            stage = omni.usd.get_context().get_stage()
+            body = 'd435_link' if 'd435_link' in self.body_names else 'torso_link'
+            cache = UsdGeom.XformCache(Usd.TimeCode.Default())
+            world = lambda p: np.array(cache.GetLocalToWorldTransform(stage.GetPrimAtPath(p)), dtype=float).T
+            T_body = world(f'/World/envs/env_0/Robot/{body}')
+            T_cam = world(camera.cfg.prim_path.replace('env_.*', 'env_0'))
+            for T in (T_body, T_cam):          # drop any scale
+                T[:3, :3] /= np.linalg.norm(T[:3, :3], axis=0, keepdims=True)
+            rel = np.linalg.inv(T_body) @ T_cam
+            # USD cameras look along -z with +y up; ROS optical: +z forward, +y down, +x right.
+            rel[:3, :3] = rel[:3, :3] @ np.diag([1., -1., -1.])
+            self.camera_mount = {'body': body, 'index': self.body_names.index(body), 'relative': rel}
+            (self.run/'loop'/'camera_mount.json').write_text(json.dumps(
+                {'body': body, 'relative': rel.tolist(), 'camera_prim': camera.cfg.prim_path}, indent=1))
+        m = self.camera_mount
+        state = robot.data.body_state_w[0, m['index'], :7].detach().cpu().numpy().astype(float)
+        T = np.eye(4)
+        T[:3, :3], T[:3, 3] = rotation_wxyz(state[3:7]), state[:3]
+        live = T @ m['relative']
+        out = {'camera_position_live': live[:3, 3], 'camera_rotation_live': live[:3, :3],
+               'camera_pose_body': m['body']}
+        if 'distance_to_image_plane' in data.output:
+            out.update(depth=cpu(data.output['distance_to_image_plane']).squeeze(-1).astype(np.float32),
+                       depth_kind='distance_to_image_plane')
+        return out
 
     # ---- step 4: the box fixed to the hands --------------------------------------------------
     def attach_state(self):
