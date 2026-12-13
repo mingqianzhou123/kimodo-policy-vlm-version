@@ -144,6 +144,69 @@ def box_row(run, tools):
     return row
 
 
+# ---- double desk hammer (3-6) ------------------------------------------------------------------
+def load_exp6(path):
+    """3-6's own reading program (its branch's ``exp6_check.py``, called, not copied or changed)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location('exp6_check', path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def hammer_row(run, exp6):
+    """README "双桌搬锤子": one hand holds (any one); A = that hand closed + hammer >= 10 cm up (3-6 lifted_m);
+    placement area = basket_goal footprint; success = 3-6's kept read at the declared done (cut) / whole log (tail);
+    settled = 3-6's kept on the whole log (after the first opening of the grasping hand, as 3-6 reads it)."""
+    from kimodo_vla.agent.episode_log import load_episode
+    from kimodo_vla.agent.judge import refused
+    run = Path(run)
+    episode = load_episode(run)
+    thr = json.loads((Path(exp6.__file__).parent/'exp6_thresholds.json').read_text())
+    whole, cut = exp6.readings(run, thr, cut=False), exp6.readings(run, thr, cut=True)
+    fr = ev.box_frames(episode, 'hammer', 'hammer_contact')
+    rest = float(fr.obj[0][2])
+    scene = json.loads((run/'loop'/'scene.json').read_text()) if (run/'loop'/'scene.json').exists() else {}
+    goal = next((o for o in scene.get('objects', []) if o['name'] == 'basket_goal'), None)
+    reached_fn = None if goal is None else (lambda p: bool(goal['min'][0] <= p[0] <= goal['max'][0]
+                                                            and goal['min'][1] <= p[1] <= goal['max'][1]))
+    summary = json.loads((run/'loop'/'summary.json').read_text()) if (run/'loop'/'summary.json').exists() else {}
+    td = exp6.done_time(run/'loop', summary)
+    said = summary.get('end_reason') == 'commander_done'
+    done = {'said': said, 'time': td if said else None, 'end_reason': summary.get('end_reason') or 'arena_ended'}
+    settled = whole['kept']
+    opened = whole.get('opened_s')
+    success = {'cut': bool(cut['kept']), 'tail': bool(whole['kept']), 'cut_link': cut['stage'], 'tail_link': whole['stage']}
+    row = ev.episode_events(fr, episode['commands'], refused, rest=rest, quat0=fr.quat[0],
+                            lift_a_m=float(exp6.value(thr, 'lifted_m')), hands=(0, 1), single_hand=True,
+                            reached_fn=reached_fn,
+                            settle={'settled': settled, 'settled_at': opened if settled else None,
+                                    'openings': [] if opened is None else [{'time': opened, 'kept': settled}]},
+                            done=done, success=success)
+    row['run'] = run.name
+    m = EPISODE.search(run.name)
+    row['ep'] = f'g{m[1]}r{m[2]}' if m else run.name
+    # the "进入放置区域" rows: 3-6's own "over_basket" test (the grasping hand closed, between its closing and the
+    # first opening, hammer centre over the goal box's footprint), whole log / cut at the declared done.
+    # exp6_check's stage moves on to 'released' after an opening, so the test is redone here with its inputs.
+    hidx = [ev.SIDES.index(h) for h in (whole.get('hand') or '').split('+') if h]
+    c0, c1 = whole.get('closed_s'), whole.get('opened_s')
+
+    def over_basket(t_end):
+        if reached_fn is None or c0 is None or not hidx:
+            return False
+        return any(fr.closed[i, hidx].any() and c0-.01 <= fr.t[i] < (np.inf if c1 is None else c1-.01)
+                   and fr.t[i] <= t_end+1e-9 and reached_fn(fr.obj[i]) for i in range(len(fr)))
+    row['staged_reached_full'] = over_basket(np.inf)
+    row['staged_reached_cut'] = over_basket(np.inf if td is None else td)
+    row['said_done_correctly'] = (None if not summary else
+                                  bool(settled and said and td is not None and opened is not None and td >= opened-1e-9))
+    row['exp6'] = {'whole': {k: whole.get(k) for k in ('stage', 'kept', 'arena', 'hand', 'closed_s', 'opened_s', 'lift_m')},
+                   'cut': {k: cut.get(k) for k in ('stage', 'kept', 'arena')}}
+    row['reconcile'] = {}
+    return row
+
+
 # ---- tables ------------------------------------------------------------------------------------
 def runs_of(pattern):
     return sorted(p for p in glob.glob(pattern) if Path(p, 'loop').is_dir() and EPISODE.search(Path(p).name))
@@ -315,18 +378,24 @@ def reconcile(rows):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('task', choices=['box'])
+    ap.add_argument('task', choices=['box', 'hammer'])
+    ap.add_argument('--exp6', help="3-6's exp6_check.py (hammer)")
     ap.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'GLOB'), required=True)
     ap.add_argument('--out', required=True)
     ap.add_argument('--md')
     ap.add_argument('--reconcile', action='append', default=[])
     ap.add_argument('--episodes', action='append', default=[], help='print the per-episode table for this cell')
     args = ap.parse_args()
-    tools = box_tools()
+    if args.task == 'box':
+        tools = box_tools()
+        read = lambda r: box_row(r, tools)
+    else:
+        exp6 = load_exp6(args.exp6)
+        read = lambda r: hammer_row(r, exp6)
     cells = {}
     for name, pattern in args.cell:
         runs = runs_of(pattern)
-        cells[name] = [box_row(r, tools) for r in runs]
+        cells[name] = [read(r) for r in runs]
         print(f'# {name}: {len(runs)} episodes', file=sys.stderr)
     Path(args.out).write_text(json.dumps(plain(cells), ensure_ascii=False, indent=1))
     md = ['## 分段表', segment_table(cells), '', '## 离手时刻', release_table(cells), '', '## 失败标注', failure_table(cells),
