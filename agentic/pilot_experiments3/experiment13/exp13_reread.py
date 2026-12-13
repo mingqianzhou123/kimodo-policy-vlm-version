@@ -502,6 +502,43 @@ def episode_table(rows):
 
 
 # ---- reconciliation (README step 2, box only) ---------------------------------------------------
+def after_opening_table(rows):
+    out = ['| 回合 | 张手 s | 5 s 时底面比板面高 cm | 在板上方 | 左/右手 N | 身体其他 N | 外界 N | 冻结判定放稳 | Arena | 判 |',
+           '|---|---|---|---|---|---|---|---|---|---|']
+    f = lambda x: '—' if x is None else f'{x:.1f}'
+    for r in rows:
+        for o in r.get('after_opening') or []:
+            a = o['at5']
+            if a is None:
+                out.append(f"| {r['ep']} | {o['time']:.2f} | — | — | — | — | — | {o['kept_after']} | — | 窗口不够 |")
+                continue
+            out.append(f"| {r['ep']} | {o['time']:.2f} | {a['gap_cm']:.1f} | {'是' if a['over'] else '否'} | "
+                       f"{f(a['left_n'])}/{f(a['right_n'])} | {f(a['other_n'])} | {f(a['external_n'])} | {o['kept_after']} | "
+                       f"{a['arena']} | {o['verdict']} |")
+    c = Counter(o['verdict'] for r in rows for o in (r.get('after_opening') or []))
+    eps = Counter()
+    for r in rows:
+        for k in {o['verdict'] for o in (r.get('after_opening') or [])}:
+            eps[k] += 1
+    return '\n'.join(out + ['', '张手次数：' + '、'.join(f'{k} {v}' for k, v in c.most_common())
+                            + '；回合数（有过这种张手的）：' + '、'.join(f'{k} {v}' for k, v in eps.most_common())])
+
+
+def fall_table(rows):
+    out = ['| 回合 | 倒的时刻 s | 正在执行 | A 拿着（那一刻 / 1 s 前） | B2 拿着（那一刻 / 1 s 前） | 箱子比开局高 cm |',
+           '|---|---|---|---|---|---|']
+    yn = lambda x: '是' if x else '否'
+    for r in rows:
+        d = r.get('fall_detail')
+        if not d:
+            continue
+        run = d['running']
+        what = run['cat'] + (f"（前一条 {run.get('prev')}）" if run.get('between') else '') + f"，#{run.get('index')} {d['type']}"
+        out.append(f"| {r['ep']} | {d['time']:.2f} | {what} | {yn(d['held_A'])} / {yn(d['held_A_1s_before'])} | "
+                   f"{yn(d['held_B2'])} / {yn(d['held_B2_1s_before'])} | {d['box_up_cm']:.1f} |")
+    return '\n'.join(out)
+
+
 def fisher_two_sided(a, b, c, d):
     from scipy.stats import fisher_exact
     return float(fisher_exact([[a, b], [c, d]])[1])
