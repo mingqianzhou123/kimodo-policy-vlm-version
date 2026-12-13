@@ -13,7 +13,17 @@ hands become closed with both measured wrists inside the box's graspable region 
 position ranges, in the robot-aligned box frame), the box is fixed to the hands: before every control step its pose
 is written as it was relative to the wrists' midpoint in the body's heading frame, with zero velocity, until either
 hand opens. Each attach and release goes to ``loop/attach.jsonl``; ``steps.jsonl`` rows carry ``attached``.
+
+Experiment 3-11 (off by default; the server must run with the same switches, checked at /reset):
+``KVLA_CONTACT_GUARD_N=<newtons>`` stop on contact (``kimodo_vla/agent/contact_guard.ContactGuard``; needs the HEFT
+tracker, ``arena/heft_bridge.py`` applies it to the decoded frames); ``KVLA_GRIP_HOLD=1`` reports each hand's contacts
+to the loop (``hand_contact``; the planner's grip hold reads it). A hand's force is the sum of the norms of the contact
+sensor's net forces on its links (``<side>_hand_*`` and ``<side>_wrist_yaw_link``; the robot does not collide with
+itself here); the object it touches is the box when the box report gives that hand at least ``TOUCH_N``.
+``KVLA_HAND_FORCE_LOG=1`` only logs the forces. With any of them, ``steps.jsonl`` rows carry ``hand_force_n`` and
+``guard_stopped``; the stops go to ``loop/contact-guard.jsonl``.
 """
+from collections import deque
 import importlib
 import json
 import os
@@ -85,6 +95,37 @@ class Hooks:
         self.last_success = None
         self.attach_rule = json.loads(os.environ.get('COMMAND_ATTACH') or 'null')
         self.attached, self.were_closed = None, False
+        # experiment 3-11 (off by default)
+        guard_n = float(os.environ.get('KVLA_CONTACT_GUARD_N') or 0)
+        self.switches = {k: v for k, v in {'contact_guard_n': guard_n or None,
+                                            'grip_hold': os.environ.get('KVLA_GRIP_HOLD') == '1'}.items() if v}
+        self.contacts_on = bool(self.switches) or os.environ.get('KVLA_HAND_FORCE_LOG') == '1'
+        self.hand_links = [[k for k, n in enumerate(self.sensor_names) if n.startswith(f'{s}_hand') or n == f'{s}_wrist_yaw_link']
+                           for s in ('left', 'right')]
+        self.guard = None
+        if guard_n:
+            from kimodo_vla.agent.contact_guard import ContactGuard
+            names = list(robot.joint_names)
+            order = [names[i] for i in provider._sonic_idx.detach().cpu().numpy().tolist()]
+            self.guard = ContactGuard(guard_n, order, self.run/'loop'/'contact-guard.jsonl',
+                                      dt=float(getattr(env, 'step_dt', .02)))   # after_step runs once per env step
+            provider._kvla_guard, provider._kvla_guard_tags, provider._kvla_active = self.guard, deque(), None
+
+    def hand_forces(self):
+        net = self.env.scene.sensors['contact_forces'].data.net_forces_w[0].detach().cpu().numpy()
+        return [float(sum(np.linalg.norm(net[k]) for k in links)) for links in self.hand_links]
+
+    def hand_contact(self):
+        """Each hand's contact force and the objects it touches (the box only: the one contact report)."""
+        from kimodo_vla.agent.contact_guard import TOUCH_N
+        forces = self.hand_forces()
+        box = None
+        if self.task == 'pp_box':
+            from arena.grasp_scene import read_contact
+            box = read_contact(self.env)
+        return {side: {'force_n': forces[i],
+                       'objects': ['box'] if box is not None and box[f'{side}_n'] >= TOUCH_N else []}
+                for i, side in enumerate(('left', 'right'))}
 
     # ---- objects --------------------------------------------------------------------------
     def stage_bounds(self, path):
@@ -470,11 +511,37 @@ class Hooks:
                 row['box_contact_bodies'] = read_contact_bodies(env)
             if self.attach_rule is not None:
                 row['attached'] = self.attached is not None
+        if self.contacts_on:
+            forces = self.hand_forces()
+            row['hand_force_n'] = forces
+            if self.guard is not None:
+                provider = self.provider
+                closed = [bool(provider._left_hand_binary_state), bool(provider._right_hand_binary_state)]
+                measured = data.joint_pos[0, provider._sonic_idx].detach().cpu().numpy()
+                stops = self.guard.observe(row['time'], provider._kvla_active, closed, forces, measured, row['wrist_pos'])
+                if stops:
+                    # HEFT tracks a frame some steps behind: hold the arm in the frames already decoded, and in the
+                    # reference reported back (the next command plans from where the arm stopped)
+                    sides = [e['side'] for e in stops]
+                    frames = list(getattr(provider, '_heft_frames', []))
+                    first = max(0, len(frames)-1-getattr(provider, '_heft_lag', 0))
+                    held = [f[2] for f in frames[first:]]
+                    for payload in (provider._raw_pose_payload, provider._latest_pose_payload):
+                        if isinstance(payload, dict) and 'joint_pos' in payload:
+                            joints = np.array(payload['joint_pos'], dtype=np.float32).reshape(-1)
+                            self.guard.hold_frames(sides, [joints], self.guard_names())
+                            payload['joint_pos'] = joints.reshape(np.shape(payload['joint_pos']))
+                    self.guard.hold_frames(sides, held, self.guard_names())
+                row['guard_stopped'] = self.guard.stopped
         if self.count % SUCCESS_EVERY == 0:
             self.last_success = bool(self.rewards.compute_success_mask(env)[0].item())
             row['arena_success'] = self.last_success
         self.count += 1
         self.steps.write(json.dumps(row)+'\n')
+
+    def guard_names(self):
+        names = list(self.env.scene['robot'].joint_names)
+        return [names[i] for i in self.provider._sonic_idx.detach().cpu().numpy().tolist()]
 
     def stop(self):
         controller = getattr(self.env, 'kvla_controller', None)
@@ -497,10 +564,17 @@ def install_command_hooks():
         def wrapped_post(path, payload):
             if path == '/infer':
                 payload['observation']['scene_truth'] = hooks.truth()
+                if hooks.switches:
+                    payload['observation']['hand_contact'] = hooks.hand_contact()
                 if hooks.capture_next:
                     payload['observation']['vision'] = hooks.capture()
                     hooks.capture_next = False
             response = post(path, payload)
+            if path == '/reset' and (response.get('switches') or {}) != hooks.switches:
+                raise SystemExit(f"the loop's switches {response.get('switches')} differ from the simulator's {hooks.switches}")
+            if path == '/infer' and hooks.guard is not None:
+                # the command each row of this chunk belongs to, read off as HEFT decodes the rows (heft_bridge.py)
+                provider._kvla_guard_tags.extend([(response.get('command_loop') or {}).get('active')]*len(response['action_chunk']))
             if path == '/infer':
                 loop = response.get('command_loop') or {}
                 hooks.capture_next = bool(loop.get('capture'))

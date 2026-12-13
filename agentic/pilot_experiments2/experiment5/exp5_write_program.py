@@ -42,7 +42,7 @@ from exp5_program import TIMEOUT_S  # noqa: E402
 from kimodo_vla.agent.commander import load_config, load_prompt, rounded  # noqa: E402
 
 CONFIG = HERE/'exp5_harness.json'
-TOOL_CELLS = {'b', 'd'}
+TOOL_CELLS = {'b', 'd', 'd2'}   # d2: cell D generated a second time, same prompt
 COMMANDS_HEADER = 'COMMANDS (reply with exactly one, as one JSON object, and nothing else)'
 
 PROGRAM_INTRO = (
@@ -310,7 +310,7 @@ def revise(cell, run):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('action', choices=['interface', 'write', 'selfcheck', 'check', 'revise'])
-    p.add_argument('--cell', required=True, choices=['a', 'b', 'c', 'd'])
+    p.add_argument('--cell', required=True, choices=['a', 'b', 'c', 'd', 'd2'])
     p.add_argument('--samples', help='development run whose call log gives the sample observations')
     p.add_argument('--practice-run', help='the practice episode to summarize (revise)')
     a = p.parse_args()
