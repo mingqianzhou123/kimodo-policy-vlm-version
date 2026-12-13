@@ -26,6 +26,10 @@ them against its own), and the simulator's ``hand_contact`` (each hand's contact
 passed to the planner (the context's ``hand_contact``; the planner's grip hold reads it). Nothing of it goes into the
 commander's observation. With both off nothing differs from before.
 
+Pilot batch 3, experiment 12 (off by default): when the simulator sends ``hand_force_n`` with a request (its switch
+``KVLA_HAND_FORCE_OBS=1``), the loop keeps it as ``hand_force`` for the commander to read; the loop itself does nothing
+with it and puts nothing of it into the observation.
+
 ``done_tail_s`` (a budget, off by default; experiment 5's runner option ``--done-tail-s``): after the commander says
 ``done`` the episode goes on this many simulated seconds with the body held and nobody asked, then ends, so that the
 state some seconds after a last release is in the log. The time of ``done`` is in ``loop/done.json`` and the summary.
@@ -100,6 +104,7 @@ class CommandLoopPolicy:
         self.capture_asked = False
         self.done_at = self.tail_until = None
         self.hand_contact = None
+        self.hand_force = None
         return {'status': 'ok', 'switches': self.switches} if self.switches else {'status': 'ok'}
 
     # ---- helpers ------------------------------------------------------------------------
@@ -256,6 +261,7 @@ class CommandLoopPolicy:
         truth = request['observation'].get('scene_truth')
         vision = request['observation'].get('vision')
         self.hand_contact = request['observation'].get('hand_contact')
+        self.hand_force = request['observation'].get('hand_force_n')
         if self.heading is None:
             self.begin(samples[0], truth)
         if self.history and samples[0]['time'] <= self.history[-1]['time']:

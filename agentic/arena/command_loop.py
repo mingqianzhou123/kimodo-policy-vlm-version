@@ -22,6 +22,11 @@ sensor's net forces on its links (``<side>_hand_*`` and ``<side>_wrist_yaw_link`
 itself here); the object it touches is the box when the box report gives that hand at least ``TOUCH_N``.
 ``KVLA_HAND_FORCE_LOG=1`` only logs the forces. With any of them, ``steps.jsonl`` rows carry ``hand_force_n`` and
 ``guard_stopped``; the stops go to ``loop/contact-guard.jsonl``.
+
+Pilot batch 3, experiment 12 (off by default): ``KVLA_HAND_FORCE_OBS=1`` sends the same two forces with every request
+(``observation.hand_force_n``, [left, right] in newtons) and logs them like ``KVLA_HAND_FORCE_LOG``; the run loop keeps
+them (``loop.hand_force``) for a commander that shows them to the model (experiment12/exp12_force.py). Nothing else
+changes: it is not one of the switches checked at /reset and the planner does not read it.
 """
 from collections import deque
 import importlib
@@ -99,7 +104,8 @@ class Hooks:
         guard_n = float(os.environ.get('KVLA_CONTACT_GUARD_N') or 0)
         self.switches = {k: v for k, v in {'contact_guard_n': guard_n or None,
                                             'grip_hold': os.environ.get('KVLA_GRIP_HOLD') == '1'}.items() if v}
-        self.contacts_on = bool(self.switches) or os.environ.get('KVLA_HAND_FORCE_LOG') == '1'
+        self.force_obs = os.environ.get('KVLA_HAND_FORCE_OBS') == '1'     # experiment 12 (off by default)
+        self.contacts_on = bool(self.switches) or os.environ.get('KVLA_HAND_FORCE_LOG') == '1' or self.force_obs
         self.hand_links = [[k for k, n in enumerate(self.sensor_names) if n.startswith(f'{s}_hand') or n == f'{s}_wrist_yaw_link']
                            for s in ('left', 'right')]
         self.guard = None
@@ -566,6 +572,8 @@ def install_command_hooks():
                 payload['observation']['scene_truth'] = hooks.truth()
                 if hooks.switches:
                     payload['observation']['hand_contact'] = hooks.hand_contact()
+                if hooks.force_obs:
+                    payload['observation']['hand_force_n'] = hooks.hand_forces()
                 if hooks.capture_next:
                     payload['observation']['vision'] = hooks.capture()
                     hooks.capture_next = False

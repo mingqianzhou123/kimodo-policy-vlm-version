@@ -1,0 +1,19 @@
+{
+ "_about": "Third pilot batch, experiment 12: experiment 5's 'see the positions yourself' cell (vision_codex, the control vscx) with each hand's contact force added to the model's observation (exp12_force.py). Extends experiment 5's harness: tasks, budgets, limits, planner, the model entry codex_gpt and every commander there unchanged; only the commander below is added. The simulator side must run with KVLA_HAND_FORCE_OBS=1 (the commander raises if no force comes). Rules in experiment12/README.md.",
+ "extends": "../../pilot_experiments2/experiment5/exp5_harness.json",
+ "commanders": {
+  "vision_force_codex": {
+   "kind": "ladder",
+   "file": "exp12_force.py",
+   "arm": "vision",
+   "vlm": "codex_gpt",
+   "vision": true,
+   "contact_force": true,
+   "board_sentence": "The box goes on the shelf's second board from the floor (the board just above the lowest one).",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "vision_codex (same model entry, limits, frozen prompt and board sentence) plus robot.hand_force_n in every observation and one sentence saying what it is (exp12_force.FORCE_SENTENCE). Nothing else differs."
+  }
+ }
+}
