@@ -23,9 +23,15 @@ import json
 import re
 from pathlib import Path
 
+import sys
+
 import numpy as np
 
-RUNS = '/root/workspace/humanoidVLA/_local/runs'
+_SCRIPTS = Path(__file__).resolve().parents[2]/'scripts'
+if str(_SCRIPTS) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS))
+from paths import RUNS  # noqa: E402   (KVLA_AGENTIC_RUNS, else <repo>/agentic/runs)
+
 TOUCH_BOX_N = 1.0
 ZERO_BOX_N = .05
 STILL_M = .01
@@ -200,7 +206,7 @@ def report(name, rows):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--cell', nargs=2, action='append', metavar=('NAME', 'PREFIX'), required=True)
-    p.add_argument('--runs', default=RUNS)
+    p.add_argument('--runs', default=str(RUNS))
     p.add_argument('--out')
     a = p.parse_args()
     cells = {name: cell(prefix, a.runs) for name, prefix in a.cell}

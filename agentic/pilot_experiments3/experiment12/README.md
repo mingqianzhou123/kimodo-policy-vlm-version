@@ -83,7 +83,7 @@
 - `force-prompt.txt`：本格的提示词模板（测试核对和代码一致）。
 - 第二格：`exp12_principles.py`（`PRINCIPLES`、`principles_template`、`make_commander`）、`p3e12_harness.json` 的 `vision_principles_codex`、`principles-prompt.txt`；`test_p3e12.py` 加 4 个测试（这一段只加在 FRAMES AND UNITS 前、没有数字和箱子、提示词文件和代码一致、命令端就是对照格的 `VisionCommander` 只换模板且开关关着逐字节相同、配置只差两项）。
 - `test_p3e12.py`：8 个测试（不开仿真、不调模型）——模板只多那一句、位置在观测标题下、那句里没有 grip / squeeze / press / stop / box / object；开关关着时整段提示词和观测 sha256 和对照格相同（仿真端送了力也一样）；开关开着时观测只多 `hand_force_n`（一位小数）、记录的观测不被改动、仍没有物体真值；开关开着而没收到力时报错；配置只差两项；回路和仿真端加的那几行在。
-- Mac 上全套测试（`tests agentic/tests agentic/pilot_experiments2 agentic/pilot_experiments3`）：本分支 357 通过、13 跳过；改动之前的基线（9330e06）349 通过、13 跳过——多的 8 个就是本格的测试，原有测试结果不变。两边都有同一个收集错误：`experiment2/test_exp2_funnel.py` 里一个嵌套引号的 f-string，Mac 这份 Python 不认（基线就有，和本格无关，没改它）。
+- Mac 上全套测试（`tests agentic/tests agentic/pilot_experiments2 agentic/pilot_experiments3`）：本分支 357 通过、13 跳过；改动之前的基线（9330e06）349 通过、13 跳过——多的 8 个就是本格的测试，原有测试结果不变。加第二格以后（945e2cd 之后）：361 通过、13 跳过（基线 349 + 本实验 12 个），同一个收集错误。`p3e12_mech.py` 原来把开发机的回合目录写死在代码里，被仓库的 `test_repo_hygiene` 查出来（945e2cd 时 1 个失败），改成用共用的 `agentic/scripts/paths.RUNS`（开发机上由 `KVLA_AGENTIC_RUNS` 指到同一个 `_local/runs`），读法不变。两边都有同一个收集错误：`experiment2/test_exp2_funnel.py` 里一个嵌套引号的 f-string，Mac 这份 Python 不认（基线就有，和本格无关，没改它）。
 
 ## 两种拿住和漏斗（两格都报，读结果前写定）
 
