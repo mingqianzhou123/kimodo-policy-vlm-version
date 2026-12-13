@@ -174,8 +174,10 @@ def hammer_row(run, exp6):
     td = exp6.done_time(run/'loop', summary)
     said = summary.get('end_reason') == 'commander_done'
     done = {'said': said, 'time': td if said else None, 'end_reason': summary.get('end_reason') or 'arena_ended'}
-    settled = whole['kept']
     opened = whole.get('opened_s')
+    # as the box reader: no opening after the closing -> not settled (exp6_check gives None there); None only when
+    # the log ends within 5 s of the opening
+    settled = whole['kept'] if opened is not None else False
     success = {'cut': bool(cut['kept']), 'tail': bool(whole['kept']), 'cut_link': cut['stage'], 'tail_link': whole['stage']}
     row = ev.episode_events(fr, episode['commands'], refused, rest=rest, quat0=fr.quat[0],
                             lift_a_m=float(exp6.value(thr, 'lifted_m')), hands=(0, 1), single_hand=True,
