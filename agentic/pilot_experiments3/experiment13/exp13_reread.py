@@ -238,16 +238,19 @@ def simple_row(run, bounds):
     fr = simple_frames(steps, summ.get('fall_step'))
     rest = float(fr.obj[0][2])
     b = (bounds or {}).get(run.name)
-    carry = 'Pick' not in summ.get('env_id', '')
+    carry = 'BetweenTables' in summ.get('env_id', '')   # the carry task; the other three are pick tasks
     reached_fn = None
     if carry and b is not None:
         reached_fn = lambda p: bool(b['basket_min'][0] <= p[0] <= b['basket_max'][0]
                                     and b['basket_min'][1] <= p[1] <= b['basket_max'][1])
     ok = bool(summ.get('success_by_official_max'))
+    # these runs keep no loop summary; "said done" = a commander reply whose command is done (vlm.jsonl)
+    said_at = next((float(v['time']) for v in episode.get('vlm') or []
+                    if isinstance(v.get('command'), dict) and v['command'].get('type') == 'done'), None)
+    said = said_at is not None
     loop_summary = episode.get('summary') or summ.get('loop_summary') or {}
-    said = loop_summary.get('end_reason') == 'commander_done'
-    td = loop_summary.get('done_time') if said else None
-    done = {'said': said, 'time': td, 'end_reason': loop_summary.get('end_reason') or 'unknown'}
+    done = {'said': said, 'time': said_at, 'end_reason': 'commander_done' if said else (loop_summary.get('end_reason') or 'sim_ended')}
+    td = said_at
     # carry: "settled" = the official success (box in the basket ends the episode); pick tasks have no placing step
     settle = {'settled': ok if carry else False, 'settled_at': float(fr.t[-1]) if (carry and ok) else None, 'openings': []}
     row = ev.episode_events(fr, episode['commands'], refused, rest=rest, quat0=fr.quat[0], lift_a_m=.05,
@@ -259,7 +262,7 @@ def simple_row(run, bounds):
     row['task'] = summ.get('env_id')
     row['no_placement'] = not carry
     row['staged_reached_full'] = row['staged_reached_cut'] = bool(row['A'].get('reached'))
-    row['said_done_correctly'] = bool(said and ok) if carry else None
+    row['said_done_correctly'] = None   # the episode stops at the official success: "said after settling" does not apply
     row['official'] = {k: summ.get(k) for k in ('success_step', 'official_max_steps', 'lift_5cm_step', 'max_box_lift_m',
                                                 'fell', 'fall_step', 'steps')}
     for name in ('A', 'B'):
@@ -351,8 +354,12 @@ def segment_table(cells):
     out = ['| 行 | ' + ' | '.join(f'{n}（{len(cells[n])}）' for n in names) + ' |', '|---|' + '---|'*len(names)]
     def cell(rs, f, label):
         n_yes = sum(1 for r in rs if f(r))
+        if 'B2' in label and not any('B2' in (r.get('rules') or []) for r in rs):
+            return '读不了'   # no force on anything but the hands in these logs
         n_none = sum(1 for r in rs if f(r) is None) if label.startswith('正确说了完成') else 0
-        return f'{n_yes}（{n_none} 个读不了：没记说完成的时刻）' if n_none else str(n_yes)
+        if n_none == len(rs):
+            return '读不了'
+        return f'{n_yes}（{n_none} 个读不了）' if n_none else str(n_yes)
     for label, f in rows:
         out.append(f'| {label} | ' + ' | '.join(cell(cells[n], f, label) for n in names) + ' |')
     return '\n'.join(out)
