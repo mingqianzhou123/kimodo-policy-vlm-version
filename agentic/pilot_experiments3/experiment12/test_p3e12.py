@@ -153,3 +153,52 @@ def test_loop_keeps_the_simulators_force():
     sim = (HERE.parent.parent/'arena'/'command_loop.py').read_text()
     assert "os.environ.get('KVLA_HAND_FORCE_OBS') == '1'" in sim
     assert "payload['observation']['hand_force_n'] = hooks.hand_forces()" in sim
+
+
+# ---- second cell: handling principles only (coordinator 12-13 22:0x) ---------------------------------------------
+import re  # noqa: E402
+
+import exp12_principles as pr  # noqa: E402
+
+
+def test_principles_add_only_their_section_before_frames_and_units():
+    control = v.vision_template(frozen())
+    with_p = pr.principles_template(control)
+    assert with_p.replace(pr.PRINCIPLES+'\n\n', '', 1) == control
+    assert '\n\n'+pr.PRINCIPLES+'\n\nFRAMES AND UNITS\n' in with_p
+    assert pr.PRINCIPLES.count('\n- ') == 4
+    assert not re.search(r'\d', pr.PRINCIPLES)                 # no numbers: no widths, depths, coordinates
+    assert 'box' not in pr.PRINCIPLES.lower() and 'shelf' not in pr.PRINCIPLES.lower()
+
+
+def test_principles_prompt_file_matches_the_code():
+    text = (HERE/'principles-prompt.txt').read_text()
+    assert text.split('\n\n', 1)[1] == pr.principles_template(v.vision_template(frozen()))
+
+
+def test_principles_cell_is_the_control_commander_with_only_the_template_changed(tmp_path):
+    config = load_config(CONFIG)
+    make = lambda s: types.SimpleNamespace(backend=FakeBackend(['{"type": "done"}']), limits=None, max_tokens=256)
+    on = pr.make_commander(config['commanders']['vision_principles_codex'], config, make, 'pp_box')
+    off = pr.make_commander(dict(config['commanders']['vision_principles_codex'], principles=False), config, make, 'pp_box')
+    control = v.make_vision_commander(config['commanders']['vision_codex'], config, make)
+    assert type(on) is v.VisionCommander and type(off) is v.VisionCommander
+    assert off.template == control.template and on.template == pr.principles_template(control.template)
+    assert {k: x for k, x in vars(on).items() if k not in ('template', 'backend')} == \
+        {k: x for k, x in vars(control).items() if k not in ('template', 'backend')}
+    for c in (on, off, control):
+        c.bind(loop(tmp_path, force=[12.3, 0.]))
+        c.next(observation(), None, None)
+    assert sha(off.backend.prompts[0]) == sha(control.backend.prompts[0])
+    assert on.backend.prompts[0].replace(pr.PRINCIPLES+'\n\n', '', 1) == control.backend.prompts[0]
+    assert 'hand_force_n' not in on.backend.prompts[0]
+    with pytest.raises(ValueError):
+        pr.make_commander(dict(config['commanders']['vision_principles_codex'], contact_force=True), config, make, 'pp_box')
+
+
+def test_principles_config_entry_is_the_control_plus_the_switch():
+    config = load_config(CONFIG)
+    mine, control = config['commanders']['vision_principles_codex'], config['commanders']['vision_codex']
+    differ = {k for k in set(mine) | set(control) if k not in ('_about', '_dir') and mine.get(k) != control.get(k)}
+    assert differ == {'file', 'principles'}
+    assert mine['file'] == 'exp12_principles.py' and mine['principles'] is True

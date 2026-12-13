@@ -81,8 +81,51 @@
 - `exp12_force.py`：`ForceVisionCommander`（继承实验 5 的 `VisionCommander`，只多 `force_template` 和 `shown` 里的 `hand_force_n`；每条记录多一个 `hand_force_shown`，进 `vlm.jsonl`）、`make_commander`。
 - `p3e12_harness.json`：`extends` 实验 5 的配置，只加 `vision_force_codex`；和 `vision_codex` 只差 `file` 和 `contact_force` 两项（测试核对）。
 - `force-prompt.txt`：本格的提示词模板（测试核对和代码一致）。
+- 第二格：`exp12_principles.py`（`PRINCIPLES`、`principles_template`、`make_commander`）、`p3e12_harness.json` 的 `vision_principles_codex`、`principles-prompt.txt`；`test_p3e12.py` 加 4 个测试（这一段只加在 FRAMES AND UNITS 前、没有数字和箱子、提示词文件和代码一致、命令端就是对照格的 `VisionCommander` 只换模板且开关关着逐字节相同、配置只差两项）。
 - `test_p3e12.py`：8 个测试（不开仿真、不调模型）——模板只多那一句、位置在观测标题下、那句里没有 grip / squeeze / press / stop / box / object；开关关着时整段提示词和观测 sha256 和对照格相同（仿真端送了力也一样）；开关开着时观测只多 `hand_force_n`（一位小数）、记录的观测不被改动、仍没有物体真值；开关开着而没收到力时报错；配置只差两项；回路和仿真端加的那几行在。
 - Mac 上全套测试（`tests agentic/tests agentic/pilot_experiments2 agentic/pilot_experiments3`）：本分支 357 通过、13 跳过；改动之前的基线（9330e06）349 通过、13 跳过——多的 8 个就是本格的测试，原有测试结果不变。两边都有同一个收集错误：`experiment2/test_exp2_funnel.py` 里一个嵌套引号的 f-string，Mac 这份 Python 不认（基线就有，和本格无关，没改它）。
+
+## 两种拿住和漏斗（两格都报，读结果前写定）
+
+总控 12-13 22:0x 加的，只做描述，不做检验、不下结论；本格（`fcx`）在读它的任何结果之前写进来，第二格（`pcx`）开跑之前写进来。
+
+- **拿住（一）：第一次抬起后第 2 秒还拿着**。就是联合判读里 `p3e11_b.py` 的“抬起后 2 s 还拿着”（第一条抬起指令结束后 2 s），对照格 8/30。
+- **拿住（二）：整个回合里曾连续拿住 2 s**。3-2 的 `exp2_funnel.py`（不改，sha256 前缀 `fe98827f789303ee`）漏斗第 3 关“拿住至少 2 s”：两手合着、箱子中心比开局高出冻结阈值 `lifted_height_m` 以上，连续 2 s。对照格 22/30。
+- **漏斗**：`exp2_funnel.py --cell <格> <文件夹>` 原样出一列（累积通过数，九关加冻结判定两行）。对照格在开发机上用同一个脚本重算过一遍（12-13 22:1x，只读对照格），和 3-2 的数一样：两手合上 30 / 抬起 5 cm 29 / 拿住至少 2 s 22 / 参考开始搬运时还拿着 14 / 带进放置区域 4 / 放到层板上 3 / 两手离开 3 / 松手后 5 s 还在 2 / 模型正确说了完成 2；冻结判定截在说完成 1、带 6 s 空跑 3。（总控消息里的 30 / 29 / 22 / 14 / 4 / 3 / 2 是同一列，没列第 7 关。）第 4 关的“参考开始搬运”在没有参考的格里是“抬起后第一条执行了的走或转”（脚本原有的读法）。
+- 每格的文件夹：开发机 `_local/scratch-p3e12/cells/<标签>/` 里放指向各回合的符号链接（不复制、不改原回合）。
+
+## 第二格：只给操作原则（总控 12-13 22:0x 加，开跑前写定）
+
+**问的是什么**：和“接触力给模型”那一格并列，用来区分“缺信息”和“缺操作知识”。这一格模型看到的信息和对照格完全一样（不给接触力），只在提示词里多一段操作原则。
+
+**只改一处**：提示词在 THE ROBOT 和 FRAMES AND UNITS 两段之间加一段（`exp12_principles.PRINCIPLES`，原文如下，提交后一个字不再改）：
+
+```
+HANDLING AN OBJECT
+- Two hands hold an object by pressing it inward between them. Once both hands have closed on it, every later "hand_pose" (the lift included) must keep both wrists pressing in on the object: the distance between the two wrists must never become wider than it was when the hands closed on it.
+- While holding an object, keep the two hands' positions and orientations relative to each other unchanged when you walk or turn.
+- A command the planner refuses was not carried out: do not treat its target as reached.
+- Base every decision on the wrist positions measured and reported after the previous command (robot.wrists in the observation), not on the targets you sent.
+```
+
+- 四条对应总控给的四条（夹住靠往里压、合手后每条 hand_pose 包括抬起两腕都继续往里压且间距不比合手时宽；拿着走或转时两手相对位置和朝向不变；规划器拒收就是没执行；依据上一条之后报回来的实测手腕位置，不依据发出去的目标），措辞按提示词已有的指令名（`hand_pose`、`walk`、`turn`、观测里的 `robot.wrists`）改顺。没有任何数值（测试核对这段里没有数字）、不提箱子和架子、不给参考脚本、不给任务坐标、不练习。
+- 开关：`p3e12_harness.json` 的 `vision_principles_codex` 条目 `principles: true`。`make_commander` 返回的就是实验 5 的 `VisionCommander`，只换了提示词模板；关着时和对照格逐字节相同（测试核对整段提示词 sha256）。这一格不许同时开接触力（`contact_force` 开着就报错），仿真端 `KVLA_HAND_FORCE_OBS`、`KVLA_CONTACT_GUARD_N`、`KVLA_GRIP_HOLD`、`KVLA_BOX_CONTACT_BODIES` 都不设（驱动核对）。
+- 提示词文件 `principles-prompt.txt`：sha256 `eba25338…f360353ac`；和对照格 `vision-prompt.txt` 正文的 `diff` 只有这一段（6 行，含段后空行）。
+- 其余设置和对照格逐项相同，同上面“和对照格 `vscx` 逐项对照”那张表，差别只有：提示词多这一段、观测不多任何东西、命令端条目 `vision_principles_codex`、代码是本分支的提交（含这一格的文件）。
+
+**读法**（和本格完全一样，开跑前写定）：
+1. 主比较：冻结判定截在宣布完成处的成功，和 `vscx` 1/30 逐回合配对，精确 McNemar（双侧）；提高 ≥ 25 个百分点且 p < 0.01 → “有用”，否则“说明不了”。带 6 s 空跑的读法并列报。
+2. 联合判读：同上（`p3e11_b.py` 原样，`--replay-prefix p3e12eval-pp_box-vision_principles_codex-pcx-`），三个中间读数各报 2×2 和 p，三种结论的规则同上。
+3. 两种拿住和漏斗：同上一节，只做描述。
+4. 机制读数：`p3e12_mech.py` 原样（这一格没有给模型看的力，只有和对照格可比的那几项：合手时那只手对箱子的力 < 0.05 N 的次数、第一次对箱子 ≥ 1 N 之后的下一条指令、用量、结束方式、拒收）。另加一项只描述的：合手以后每条执行了的 `hand_pose` 的两腕目标间距，比合手那一刻（两手都合上的那条 `hand` 指令结束时）实测两腕间距宽了多少，从那次合手算到下一次有手张开为止；只算两只手都给了位置的 `hand_pose`。报这样的指令条数、其中宽了 > 0 的条数和宽了 > 1 cm 的条数，两格和对照格并列，看模型照没照第一条做。
+
+**限定语**：同本格（一个模型、一次运行、只在 HEFT + 运动学规划器 + P&PBox 固定 30 个上）；加：这一格是 12-13 晚上 22 点、本格还在跑、没有任何结果时加的；四条原则是总控按前面实验的失败环节写的（合手后放宽、拿着时两手相对位置变、把拒收当执行了、依据发出的目标而不是实测），所以是“告诉它我们已经知道的失败点”，不是一般的操作常识；提示词多了 689 个字符。
+
+**跑法**：
+- 等 3-9 第 2 步 30 个跑完再起；起之前先回总控进度和要用的卡。2 个位置，16 GB 门槛照旧，卡 1、卡 3 留给 3-9（除非总控另说）。同时调 Codex 的回合总数不超过 6（本格 2 + 这一格 2 + 6.3 那一格 2）。
+- 开发机上自己的工作目录 `_local/worktrees/p3-exp12p`（这一格的提交），不碰本格正在用的 `p3-exp12`（72d117f）。驱动 `_local/scratch-p3e12/p3e12p-driver.py` 照本格的驱动改：命令端 `vision_principles_codex`、提示词文件核对 `principles-prompt.txt` 的 sha256、开关核对四个都不设、标签 `pck` / `psm` / `pcx`、DDS 125（不在总控说的 113、115–122、131 里，也不和本格的 124 共用）、日志 `p3e12p.log`。启动核对、断网规则、3 轮重跑、调用上限 1,800、启动没起来的回合补跑、`--refusals 600`，都和本格一样。
+- 冒烟：开发布局 90012 一个回合，只看接口通、那一段确实进了提示词（核对实际发出的提示词长度比同一观测下对照模板长出这一段），不算结果。
+- 结果一出单独提交、发总控；本格的主结果优先。
 
 ## 开跑后的改动
 
@@ -91,6 +134,7 @@
 - 冒烟（12-13 18:18–18:39，T2M-PLUS 卡 1，DDS 124，不算结果）：通。46 次 Codex 调用，0 次失败，用完 40 条指令结束。每次调用给模型看的力（`hand_force_shown`）和 `steps.jsonl` 的 `hand_force_n` 一位小数内相同，没碰东西时是 0.0，合手抓着时 34.6 / 36.3 N 这样的数。保活前后都在。只看了“通没通”，没看成败。
 - 18:41（正式开跑时）：总控 12-13 18:3x 的安排——先开 2 个位置，哪张卡剩 16 GB 就起，不挤 3-9 第 2 步；DDS 不用 113、115–122、131（本格 124）。当时卡 3 和卡 1 有第 2 步、卡 0 有 3-9 的重放、卡 2 有 3-10 的 SIMPLE，所以 2 个位置都排在卡 2（`--gpus 2 2`），等 SIMPLE 退出、剩够 16 GB 再起。为此驱动给启动器传 `--refusals 600`：每个回合最多等卡 600 次、每次 60 s（对照格用默认 30）。这只管“卡忙时启动器等多久”，卡不够时回合根本没开始，不影响回合本身；3-9 第 2 步的加位置那一路也是 600。
 - 18:43–18:44 重开：18:41 起跑后 SIMPLE 刚好退出，两个位置都在卡 2 起了（g0r00、g0r01）。总控 18:4x 改了安排：卡 0 和卡 2 各一个位置（`--gpus 0 2`，卡 0 跟 3-9 的重放先到先得），卡 2 先给 3-9 第 2 步的第 4 个位置，卡 1、卡 3 不去。我按进程号停了自己的驱动和那两个回合（停的时候两个回合都是 0 步、0 次模型调用），两个空文件夹挪进 `infra-failed/*-restart-20261213-1843`，用同样的设置以 `--gpus 0 2` 重开（18:44:09，启动核对全过）。没有任何读数被看过。
+- 12-13 22:1x（本格正式 30 个还在跑、任何回合的结果都没读之前）：总控加了两种“拿住”和一列漏斗，两格（本格、下面的“只给操作原则”格）都报，只做描述，不做结论，见下“两种拿住和漏斗（两格都报，读结果前写定）”。同时加了第二格，见“第二格：只给操作原则”。
 
 ## 结果
 

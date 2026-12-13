@@ -1,5 +1,6 @@
 """Pilot batch 3, experiment 12: the mechanism readings (README "读法" 3), for this cell and the control, read-only.
 
+- widening (second cell, principle 1): see ``widening``;
 - closes: every executed ``hand`` command that closes a hand that was open (``hands_closed_before``), per hand: the
   force the model was shown for that hand at that call (``hand_force_shown`` in vlm.jsonl; this cell only) and that
   hand's force on the box at the command's start (``steps.jsonl`` ``box_contact``, nearest row; both cells);
@@ -76,6 +77,30 @@ def classify(command, step):
     return 'reach forward' if delta < -STILL_M else 'reach back' if delta > STILL_M else 'reach still'
 
 
+def widening(commands, ends, steps):
+    """Principle 1 (README, second cell): after both hands close on something (the end of a completed ``hand`` command
+    that leaves both closed), every completed ``hand_pose`` giving both hands until either hand opens again: its
+    commanded wrist gap minus the measured wrist gap at that close. Returns the list of differences in metres."""
+    out, gap0 = [], None
+    for c in commands:
+        if c['kind'] != 'start' or (ends.get(c['index']) or {}).get('status') != 'completed':
+            continue
+        if c['type'] == 'hand':
+            after = (c.get('target') or {}).get('hands_closed')
+            if after and all(after):
+                if gap0 is None:
+                    row = steps.at(ends[c['index']]['time'])
+                    gap0 = float(np.linalg.norm(np.subtract(row['wrist_pos'][0], row['wrist_pos'][1])))
+            elif after is not None:
+                gap0 = None
+        elif c['type'] == 'hand_pose' and gap0 is not None:
+            hands = c['command'].get('hands') or {}
+            if all(s in hands for s in SIDES):
+                gap = float(np.linalg.norm(np.subtract(hands['left']['position'], hands['right']['position'])))
+                out.append(round(gap-gap0, 4))
+    return out
+
+
 def first_command_from(vlm, k):
     """The first valid command in calls k, k+1, ... (model calls only) and the call's time."""
     for row in vlm[k:]:
@@ -102,6 +127,7 @@ def episode(run):
             if c['command'].get(s) == 'close' and not before[i]:
                 out['closes'].append({'side': s, 'time': round(c['time'], 2), 'shown_n': None if shown is None else shown[s],
                                       'box_n': round(float((row.get('box_contact') or {}).get(f'{s}_n', 0.)), 2)})
+    out['widen'] = widening(commands, ends, steps)
     first = next((k for k, r in enumerate(vlm) if r.get('hand_force_shown') and max(r['hand_force_shown'].values()) > 0), None)
     if first is not None:
         command, t = first_command_from(vlm, first)
@@ -153,6 +179,10 @@ def report(name, rows):
         never = len(rows)-len(got) if key == 'next_shown' else 0
         print(f'- {label}模型的下一条指令：' + '、'.join(f'{k} {v}' for k, v in tally.most_common()) +
               (f'；从没看到过力 > 0 的回合 {never}' if never else ''))
+    widen = [d for r in rows for d in r['widen']]
+    print(f'- 两手合上以后（到下次张手前）给了两只手位置的 hand_pose：{len(widen)} 条；目标两腕间距比合手时宽 > 0：'
+          f'{sum(d > 0 for d in widen)}，宽 > 1 cm：{sum(d > .01 for d in widen)}'
+          f'（涉及 {sum(any(d > .01 for d in r["widen"]) for r in rows)} 个回合）')
     use = [r['use'] for r in rows]
     lat = sorted(x for u in use for x in u['latency_s'])
     refused = collections.Counter()
