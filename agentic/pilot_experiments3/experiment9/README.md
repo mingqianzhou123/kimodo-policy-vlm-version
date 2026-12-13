@@ -1265,28 +1265,32 @@ Codex 第 1 级（`ladder1_codex`，T2M-PLUS）
 
 **原来那一格 / 这一格的设置对照**（12-13 14:10–14:40 从实验 5 的记录 PR #27 `claude/exp5-split-causes-b6a375` 9a8b963 的 README、T2M-PLUS 上那一格的 30 个运行文件夹、驱动 `_local/scratch-exp5/vision_driver7p.py` 和驱动日志 `_local/runs/exp5-codex.log` 读出来的）：
 
-| 项 | 原来那一格（`vision_codex`，`vscx`，12-10 20:46–23:15） | 这一格 | 一样吗 |
-|---|---|---|---|
-| 指令来源 | `vision_codex`（`exp5_harness.json` 里的条目，`exp5_arms.py` 的 `VisionCommander`，`vlm: codex_gpt`，`vision: true`） | 同一个条目，只加 3-10 的两个开关 | 只差开关 |
-| 代码 | `_local/worktrees/exp5`，7b19594（`run.json` 的 `git_commit`，`git_dirty: false`） | 3-10 的提交（到了以后写）。开跑前把这一格用到的每个文件和 7b19594 逐个比，列出差别；差别超出“两个开关、默认关”就停下报总控 | 待查 |
-| 提示词 | `vision-prompt.txt`，sha256 `3395cbd4…ccc87f`（由 `exp5_vision.vision_template` 生成），冻结那一页 c7dfe88 | 同一个文件，开跑前核 sha256，一个字不改 | 待核 |
-| 任务句 | `Pick up the box from the table and put it on the shelf.`，加放哪一层那句 `The box goes on the shelf's second board from the floor (the board just above the lowest one).`（`loop/meta.json`） | 同 | 待核 |
-| 物体真值 | 不给（观测里去掉 box、table、shelf、shelf_target_layer）；给头部相机彩色图、相机内参和按 `d435_link` 算的位姿、测距（`COMMAND_VISION=1`，启动器设） | 同 | 待核 |
-| 模型 | gpt-6.2-astra，推理档位 medium，经 Codex CLI（`codex exec --ephemeral --skip-git-repo-check -s read-only --json -c model_reasoning_effort="medium" -m gpt-6.2-astra`，超时 300 s）；1113 次调用的记录里 `model_version` 全是 gpt-6.2-astra、`reasoning_effort` 全是 medium | 同；配置里显式写死，不用命令行默认值 | 待核 |
-| Codex 程序 | `_local/tools/codex/codex`，codex-cli 0.174.0，sha256 `3ad531ae…44c1f`（npm 镜像那份） | 同一个文件（12-13 查：sha256 相同） | 一样 |
-| 登录 | `CODEX_HOME=/root/workspace/humanoidVLA/_local/codex-home`，用户的 ChatGPT 订阅，里面没有 `config.toml`；驱动开跑前查 `codex login status` | 同；不用 `/root/.codex` | 待核 |
-| 按量付费的密钥 | 那时 `env.local.sh` 里的 `OPENAI_API_KEY`、`GEMINI_API_KEY` 是空的（12-13 查：两个工作副本里都空）；1113 次调用 `cost_usd` 全空 | 从子进程环境里去掉（`env -u`） | 一样（都没有） |
-| 代理出口 | 驱动开跑前查：出口 US，节点 `🇺🇲 美国Z02 \| IEPL \| x1.5`；节点看守全程没看到变化 | 只查不改。12-13 14:1x 查：节点仍是这一个；出口要等驱动环境里设上代理变量后再查 | 待核 |
-| 回合 | 固定 30 个，`exp3eval-pp_box-episodes-sub30.json`，sha256 `6a03ffc4…` | 同 | 一样 |
-| 限值 | 指令 40 条、调用 60 次、连续拒收 3 次；测距每回合 30 次、每次 8 个像素、连续 3 次；走路 ≤ 1.9 m，骨盆 0.4–0.79 m；回复 ≤ 400 token | 同 | 待核 |
-| 运行参数 | `exp3_run.py --config agentic/pilot_experiments2/experiment5/exp5_harness.json --prefix exp5 --task pp_box --commander vision_codex --tag vscx --steps 7000 --gpus 1 1 2 2 --episodes …sub30.json --formal -- --tracker heft --after-success-steps 1500 --gpu-min-free-mib 16384 --done-tail-s 6`（没有 `--refusals`） | 同一条，只换标签和卡、加开关 | 只差标签、卡、开关 |
-| 判定 | 冻结的判定程序；主读法截在说完成那一刻，带 6 s 的并列报 | 同 | 一样 |
-| 机器 | T2M-PLUS，卡 1、2，每张 2 个回合（同时 4 个） | T2M-PLUS，**同时最多 2 个**（总控定，3-10 可能同时在跑） | 不一样（并行数） |
-| 掉线的处理 | 只因断网失败的调用：那个回合移到 `infra-failed/` 原样重跑，最多 3 轮；10 分钟内 3 次断网或任何别的失败全停 | 同；另加：调用总数到 1,800 次停 | 加了上限 |
-| DDS 域 | **记录里读不出来**（驱动没设，`run.json` 和启动日志里都没有） | 开跑前挑机器上没人用的一个 | 读不出来 |
-| 驱动的环境变量 | **原来起驱动的那条命令没留下**：代理变量、`CODEX_BIN`、`CODEX_HOME` 是起驱动的 shell 里设的，驱动文件里没有。能读到的只有驱动日志里查出的结果（出口 US、节点、登录、版本、`CODEX_HOME`） | 写成启动脚本放 `_local/runs/`，开跑前同样查出口、节点、登录、版本、`CODEX_HOME` | 读不出原样，只能比查出的结果 |
+| 项 | 原来那一格（`vision_codex`，`vscx`，12-10 20:46–23:15） | 第 2 步这一格（两个开关开） | gpt-6.3-astra 那一格（第 2 步之后，开关关） | 第 2 步和原来一样吗 |
+|---|---|---|---|---|
+| 指令来源 | `vision_codex`（`exp5_harness.json` 里的条目，`exp5_arms.py` 的 `VisionCommander`，`vlm: codex_gpt`，`vision: true`） | 同一个条目，只加 3-10 的两个开关 | 同一个条目，两个开关都关 | 只差开关 |
+| 代码 | `_local/worktrees/exp5`，7b19594（`run.json` 的 `git_commit`，`git_dirty: false`） | 3-10 的提交（到了以后写）。开跑前把这一格用到的每个文件和 7b19594 逐个比，列出差别；差别超出“两个开关、默认关”就停下报总控 | 和第 2 步同一个提交（开关关着），同样逐个文件和 7b19594 比 | 待查 |
+| 提示词 | `vision-prompt.txt`，sha256 `3395cbd4…ccc87f`（由 `exp5_vision.vision_template` 生成），冻结那一页 c7dfe88 | 同一个文件，开跑前核 sha256，一个字不改 | 同一个文件，核 sha256 | 待核 |
+| 任务句 | `Pick up the box from the table and put it on the shelf.`，加放哪一层那句 `The box goes on the shelf's second board from the floor (the board just above the lowest one).`（`loop/meta.json`） | 同 | 同 | 待核 |
+| 物体真值 | 不给（观测里去掉 box、table、shelf、shelf_target_layer）；给头部相机彩色图、相机内参和按 `d435_link` 算的位姿、测距（`COMMAND_VISION=1`，启动器设） | 同 | 同 | 待核 |
+| 模型 | gpt-6.2-astra，推理档位 medium，经 Codex CLI（`codex exec --ephemeral --skip-git-repo-check -s read-only --json -c model_reasoning_effort="medium" -m gpt-6.2-astra`，超时 300 s）；1113 次调用的记录里 `model_version` 全是 gpt-6.2-astra、`reasoning_effort` 全是 medium | 同；配置里显式写死，不用命令行默认值 | **gpt-6.3-astra**，medium，其余同；配置里显式写死 | 待核 |
+| Codex 程序 | `_local/tools/codex/codex`，codex-cli 0.174.0，sha256 `3ad531ae…44c1f`（npm 镜像那份） | 同一个文件（12-13 查：sha256 相同） | 0.174.0 能用就用它；要升级就用 3-10 装在旁边新文件夹的那一份（第 2 步全部跑完以后），写明版本和 sha256 | 一样 |
+| 登录 | `CODEX_HOME=/root/workspace/humanoidVLA/_local/codex-home`，用户的 ChatGPT 订阅，里面没有 `config.toml`；驱动开跑前查 `codex login status` | 同；不用 `/root/.codex` | 同 | 待核 |
+| 按量付费的密钥 | 那时 `env.local.sh` 里的 `OPENAI_API_KEY`、`GEMINI_API_KEY` 是空的（12-13 查：两个工作副本里都空）；1113 次调用 `cost_usd` 全空 | 从子进程环境里去掉（`env -u`） | 同（`env -u`） | 一样（都没有） |
+| 代理出口 | 驱动开跑前查：出口 US，节点 `🇺🇲 美国Z02 \| IEPL \| x1.5`；节点看守全程没看到变化 | 只查不改。12-13 14:1x 查：节点仍是这一个；出口要等驱动环境里设上代理变量后再查 | 同第 2 步，只查不改 | 待核 |
+| 回合 | 固定 30 个，`exp3eval-pp_box-episodes-sub30.json`，sha256 `6a03ffc4…` | 同 | 同 | 一样 |
+| 限值 | 指令 40 条、调用 60 次、连续拒收 3 次；测距每回合 30 次、每次 8 个像素、连续 3 次；走路 ≤ 1.9 m，骨盆 0.4–0.79 m；回复 ≤ 400 token | 同 | 同 | 待核 |
+| 运行参数 | `exp3_run.py --config agentic/pilot_experiments2/experiment5/exp5_harness.json --prefix exp5 --task pp_box --commander vision_codex --tag vscx --steps 7000 --gpus 1 1 2 2 --episodes …sub30.json --formal -- --tracker heft --after-success-steps 1500 --gpu-min-free-mib 16384 --done-tail-s 6`（没有 `--refusals`） | 同一条，只换标签和卡、加开关 | 同一条，只换标签、卡、模型 | 只差标签、卡、开关 |
+| 判定 | 冻结的判定程序；主读法截在说完成那一刻，带 6 s 的并列报 | 同 | 同 | 一样 |
+| 机器 | T2M-PLUS，卡 1、2，每张 2 个回合（同时 4 个） | T2M-PLUS；3-10 没在同时跑 Codex 时同时 4 个，它在跑时 2 个（总控定；模型思考时仿真暂停，并行数不影响回合）；实际用了几个写进结果 | 同第 2 步的规矩 | 可能不一样，不影响回合 |
+| 掉线的处理 | 只因断网失败的调用：那个回合移到 `infra-failed/` 原样重跑，最多 3 轮；10 分钟内 3 次断网或任何别的失败全停 | 同；另加：调用总数到 1,800 次停 | 同；调用总数到 1,500 次停 | 加了上限 |
+| DDS 域 | **记录里读不出来**（驱动没设，`run.json` 和启动日志里都没有） | 开跑前挑机器上没人用的一个 | 同第 2 步 | 读不出来 |
+| 驱动的环境变量 | **原来起驱动的那条命令没留下**：代理变量、`CODEX_BIN`、`CODEX_HOME` 是起驱动的 shell 里设的，驱动文件里没有。能读到的只有驱动日志里查出的结果（出口 US、节点、登录、版本、`CODEX_HOME`） | 写成启动脚本放 `_local/runs/`，开跑前同样查出口、节点、登录、版本、`CODEX_HOME` | 同第 2 步的启动脚本 | 读不出原样，只能比查出的结果 |
 
-最后两项读不出来，已报总控。DDS 域只隔开同时跑的仿真，驱动环境按查出的结果对齐；这两项总控回话前不开第 2 步。
+最后两项读不出来，报了总控，总控 12-13 回“按提议”：
+- DDS 域：开跑前挑一个机器上没人用的，写进结果。
+- 驱动环境：按驱动日志查出的结果写启动脚本（放 `_local/runs/`）。开跑前查五项：出口 US；节点美国Z02；ChatGPT 订阅登录；codex-cli 0.174.0，程序 sha256 `3ad531ae…`；`CODEX_HOME` 是实验自己的目录，里面没有 `config.toml`。五项一致才开，不一致停下报总控。只查不改，不重载、不重启代理，不换节点。
+- 并行数（总控）：模型思考时仿真是暂停的，并行数不影响回合。3-10 没在同时跑 Codex 时用到 4 个（和原来一样），它在跑时用 2 个。实际用了几个写进结果。
+- 模型表（Codex 自己从服务端取的那张）开跑前如果已经没有 gpt-6.2-astra：停下报总控。
 
 **先冒烟**：开发布局 90012 上跑 1 个回合（原来那一格的开发检查也用这个布局；90002–90011 是“写程序”格的样例和练习，不用）。不算结果，只修跑不通的毛病。冒烟时另看一眼 Codex 的 JSON 输出里有没有它自己报的模型名。
 
@@ -1306,13 +1310,43 @@ Codex 第 1 级（`ladder1_codex`，T2M-PLUS）
   - 六类归因；
   - 抬起后 1 s 每只手的力落在五格的哪一档（同上面 (c) 的档）；
   - “碰到就停”和“保持夹紧”各触发了多少次。
-- 弱点照实写：对照格是 12-10 跑的，不是同时跑的；单次运行；并行数不一样；DDS 域和驱动环境只能比查出的结果。
+- 弱点照实写：对照格是 12-10 跑的，不是同时跑的；单次运行；DDS 域和驱动环境只能比查出的结果。
 
 **用量和全停**：
 - 预计约 1,200 次调用（原来那一格是 1113 次 + 测距 346 次，共 1459 次回复），上限 1,800 次，到上限停下报总控。
 - 断网、或者任何别的 Codex 失败（用量限制、限流、登录失效），按上表“掉线的处理”。ssh 断不算断网。
 - 代理只查不改，不重载、不重启、不换节点。不碰 `/root/.codex` 和用它的进程（T2M-PLUS 上 61166 等，不是我们的）。
 - 登录文件、代理订阅地址、代理控制密钥不显示、不进日志和提交。
+
+### 六、gpt-6.3-astra 跑一格“自己看位置”（用户 12-13“用 gpt-6.3-astra 把搬箱子（自己看位置）和跨桌搬运各跑一格，同意”，总控转告；跨桌那一格归 3-10）
+
+**排在哪**：第 2 步跑完以后。两个开关都关。设置和实验 5 里那一格逐项相同，只换模型：gpt-6.3-astra，推理档位仍是 medium。逐项对照见上面那张表的第三列。
+
+**命令行能不能指定 6.3**（12-13 14:5x 只读查，没调用它）：
+- 0.174.0 的 `-m` 接受任何名字，它本身不挡。但服务端认不认，只读查不出来。
+- Codex 自己从服务端取的模型表 `codex-home/models_cache.json`（12-12 18:29 取的，表头写的客户端 0.174.0）里有 gpt-6.2-astra，**没有 gpt-6.3-astra**；程序文件里也只有到 6.2 的名字。
+- 这张表每次跑 Codex 都会重新取。第 2 步冒烟后再只读看一次：
+  - 表里有 gpt-6.3-astra、而且它的 `supported_reasoning_levels` 里有 medium（6.2 的表项是 low / medium / high / xhigh），就用 0.174.0；
+  - 没有，就要升级：等第 2 步（我的和 3-10 的）全部跑完，由 3-10 装在旁边的新文件夹（不替换 0.174.0），我用它装好的那一份，不自己再装；
+  - 要重新登录、要接受新条款、订阅用不了 6.3、或 medium 在 6.3 上不存在或含义变了：停下报总控，不自己换档位。
+- 先在开发布局 90012 上冒烟 1 个回合，不算结果，只修跑不通的毛病。
+
+**模型核对**：同第 2 步的三处。开跑前模型表里有 gpt-6.3-astra；跑完每次调用的 `model_version` 是 gpt-6.3-astra、`reasoning_effort` 是 medium；服务端不认就报错、全停。日志显示不是 gpt-6.3-astra，这一格作废、报总控。
+
+**事先写定怎么判**（总控原文）：
+- 和 6.2 那一格（实验 5 的 `vscx`，截在说完成 1/30，带 6 s 3/30）逐回合配对：报成功数、2×2 表、精确 McNemar（双侧）。
+- 主读法截在说完成。提高 ≥ 25 个百分点、并且 p < 0.01，才写“6.3 明显更好”，否则写“说明不了”。带 6 s 的并列报。
+- 用失败重读同一套程序（`p3e9_xtask.py`）另报：
+  - 六类归因；
+  - 到了接触的回合里，合手前箱子被拨动的个数；
+  - 碰到了没拿住（3b）的个数；
+  - 抬起后 1 s 每只手的力落在五格的哪一档；
+  - “看错了”的个数（10.5 cm 主线，5 cm 旁注）。
+
+  用来看失败是不是还落在接触这一段。
+- 弱点：对照格是 12-10 跑的，不是同时跑的；单次运行；两个模型只差名字，Codex 自己加的指令可能也跟着模型变，分不开。
+
+**用量和全停**：预计约 1,200 次调用（含测距），上限 1,500 次，到上限停下报总控。断网和别的失败同第 2 步。
 
 ## 原始文件包
 
