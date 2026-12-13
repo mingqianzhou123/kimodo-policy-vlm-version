@@ -17,6 +17,7 @@ Run in SIMPLE's environment on the dev box (MuJoCo only, no Isaac):
   HITCH     body offsets (body_pos, body_quat) of every body both models share, hands left out, and the joint ranges of
             every '*_joint' both share
 """
+import os
 import sys
 from pathlib import Path
 
@@ -28,7 +29,10 @@ import gymnasium as gym  # noqa: E402
 import simple.envs  # noqa: E402,F401
 import simple_heft as sh  # noqa: E402
 
-HITCH_G1 = '/root/workspace/humanoidVLA/_local/kvla-cache/sources/HITCH-275afdf/assets/g1/g1.xml'
+# HITCH's G1 model: <HITCH checkout>/assets/g1/g1.xml, the checkout found from $HITCH_PYTHON (<HITCH>/.venv/bin/python),
+# as the kinematic planner finds HITCH; $HITCH_G1 overrides
+HITCH_G1 = os.environ.get('HITCH_G1') or (str(Path(os.environ['HITCH_PYTHON']).parents[2]/'assets'/'g1'/'g1.xml')
+                                          if os.environ.get('HITCH_PYTHON') else None)
 PALM = np.array([0.090, -0.017, 0.])
 
 
