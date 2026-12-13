@@ -45,14 +45,19 @@ def main(path, specs):
             pos = obj_pos(steps[j])
             dz = 100*(pos[2]-z0)
             over = bool(layer and layer['min'][0] <= pos[0] <= layer['max'][0] and layer['min'][1] <= pos[1] <= layer['max'][1])
-            opened = any(x['type'] == 'hand' and 'open' in (x['command'].get('left'), x['command'].get('right'))
-                         and t0-.5 <= float(x['time']) <= t0+3 for x in cmds)
+            op = [float(x['time'])-t0 for x in cmds if x['type'] == 'hand'
+                  and 'open' in (x['command'].get('left'), x['command'].get('right')) and t0-.5 <= float(x['time']) <= t0+3]
+            opened = bool(op)
+            half = (json.load(open(run+'/loop/scene.json')).get('objects') or [{}])[0].get('size', [.21]*3)[2]/2 \
+                if isinstance((scene.get('objects') or [None])[0], dict) else .105
+            gap = 100*(pos[2]-half-layer['min'][2]) if layer else float('nan')
             where = 'floor' if dz < -30 else ('still up' if dz >= 5 else 'surface')
             hands = med('left_n') + med('right_n')
             key = (rel['running']['cat'], 'open cmd' if opened else 'no open cmd', where,
                    'over layer' if over else '-', 'hands touch' if hands >= 1 else 'hands off')
             c[key] += 1
-            ex[key].append(f"{r['ep']}@{t0:.1f}({dz:+.0f}cm,ext {med('external_n'):.0f}N)")
+            ex[key].append(f"{r['ep']}@{t0:.1f}(dz {dz:+.0f}, board {gap:+.0f} cm, ext {med('external_n'):.1f}, hands {hands:.1f}, other {med('robot_other_n'):.1f} N"
+                           + (f", open +{op[0]:.1f}s" if op else '') + ')')
         print(f'== {cell}: dropped (A, cause v2 = 4) {len(dropped)} of {len(rows)}')
         for k, v in c.most_common():
             print(v, k, ex[k])
