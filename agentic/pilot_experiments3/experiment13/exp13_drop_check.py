@@ -33,7 +33,10 @@ def main(path, specs):
             run = prefix+r['ep']
             steps = [json.loads(l) for l in open(run+'/loop/steps.jsonl')]
             scene = json.load(open(run+'/loop/scene.json'))
-            layer = scene.get('shelf_target_layer') or {}
+            objs = scene.get('objects') or []
+            objs = objs if isinstance(objs, list) else [dict(v, name=k) for k, v in objs.items()]
+            layer = next((o for o in objs if o.get('name') == 'shelf_target_layer'), None)
+            half = float((objs[0].get('size') or [.21]*3)[2])/2 if objs else .105
             cmds = load_episode(run)['commands']
             t = np.array([s['time'] for s in steps])
             z0 = obj_pos(steps[0])[2]
@@ -48,8 +51,6 @@ def main(path, specs):
             op = [float(x['time'])-t0 for x in cmds if x['type'] == 'hand'
                   and 'open' in (x['command'].get('left'), x['command'].get('right')) and t0-.5 <= float(x['time']) <= t0+3]
             opened = bool(op)
-            half = (json.load(open(run+'/loop/scene.json')).get('objects') or [{}])[0].get('size', [.21]*3)[2]/2 \
-                if isinstance((scene.get('objects') or [None])[0], dict) else .105
             gap = 100*(pos[2]-half-layer['min'][2]) if layer else float('nan')
             where = 'floor' if dz < -30 else ('still up' if dz >= 5 else 'surface')
             hands = med('left_n') + med('right_n')
