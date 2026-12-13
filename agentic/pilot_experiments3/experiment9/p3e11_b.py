@@ -32,6 +32,8 @@ AFTER_S = 2.0
 
 def reading(run, tools):
     from kimodo_vla.agent.episode_log import load_episode
+    if not (Path(run)/'loop').is_dir():
+        raise SystemExit(f'no run folder {run}')
     episode = load_episode(run)
     cut = xt.success('box', Path(run), episode, tools, None)
     pre = xt.pregrasp('box', run)
@@ -67,7 +69,7 @@ def main():
     tools = {}
     rows = []
     for rep in sorted(glob.glob(f'{a.runs}/{a.replay_prefix}g?r??')):
-        key = rep[-6:]
+        key = rep[-5:]   # g<group>r<repeat>, e.g. g0r00
         orig = f'{a.runs}/{a.orig_prefix}{key}'
         o, r = reading(orig, tools), reading(rep, tools)
         sw = switches(rep, ['via', 'over', 'pre', 'squeeze', 'lift'])
