@@ -15,7 +15,7 @@
   `Each observation also reports the contact force on each hand in newtons (robot.hand_force_n); 0 means the hand touches nothing.`
   不加任何“该夹多紧、该压多深、碰到就停”之类的话，不说碰着的是哪个物体，不给物体真值（自己看位置那一格本来就不给）。
 - **开关**：命令端 `p3e12_harness.json` 的 `vision_force_codex` 条目 `contact_force: true`；仿真端 `KVLA_HAND_FORCE_OBS=1`（每次请求带上两只手的力，`steps.jsonl` 也照 3-11 的读法记下）。命令端开着而仿真端没送力，模型那一步直接报错（两端不会悄悄对不上）。
-- **开关关着时和对照格逐字节相同**：`make_commander` 在 `contact_force` 关着时返回实验 5 的 `VisionCommander` 本身。测试（`test_p3e12.py`）核对了：提示词模板相同；同一个观测、同一张图拼出的整段提示词 sha256 相同；仿真端送了力、命令端关着时也相同。提示词文件：对照格 `experiment5/vision-prompt.txt` sha256 `3395cbd4…57ccc87f`；本格 `force-prompt.txt` sha256 `0eb045e5…2c6d`，两者正文只差加的那一行（`diff` 只有这一行）。生成的模板本身（不含文件头）：对照 sha256 `8e3e8970…cb0707`，本格 `00c6d260…cd2c6d`。
+- **开关关着时和对照格逐字节相同**：`make_commander` 在 `contact_force` 关着时返回实验 5 的 `VisionCommander` 本身。测试（`test_p3e12.py`）核对了：提示词模板相同；同一个观测、同一张图拼出的整段提示词 sha256 相同；仿真端送了力、命令端关着时也相同。提示词文件：对照格 `experiment5/vision-prompt.txt` sha256 `3395cbd4…57ccc87f`；本格 `force-prompt.txt` sha256 `d547a6b2…9123642`（驱动开跑前核对这个数），两者正文只差加的那一行（`diff` 只有这一行）。生成的模板本身（不含文件头）：对照 sha256 `8e3e8970…cb0707`，本格 `00c6d260…cd2c6d`。
 - 共用代码只加不改、默认关：`agentic/arena/command_loop.py`（`KVLA_HAND_FORCE_OBS`，加 10 行）、`kimodo_vla/agent/loop.py`（把请求里的 `hand_force_n` 存成 `loop.hand_force`，加 6 行；回路自己不用它，也不放进观测）。新文件都在本目录。
 
 ## 和对照格 `vscx` 逐项对照（开跑前写定）
@@ -86,7 +86,8 @@
 
 ## 开跑后的改动
 
-（暂无）
+- 2026-12-13 18:2x（冒烟开跑以后、任何结果之前）：上面 `force-prompt.txt` 的 sha256 原来写成 `0eb045e5…`，是我改文件头之前算的；实际提交的文件是 `d547a6b2…`（Mac 和开发机上算的一样），驱动核对的也是这个。只改了这个数，文件和代码都没动。
+- 同一时间：机制读数的脚本 `p3e12_mech.py`（只读）写好提交，读的就是上面“读法”3 写定的几项；在对照格上试跑过一次核对（调用 1459、拒收 381，和实验 5 README 的对照格读数一致），本格任何回合都还没读。
 
 ## 结果
 
