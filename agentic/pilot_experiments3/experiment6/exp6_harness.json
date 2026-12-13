@@ -77,10 +77,11 @@
   },
   "replay": {
    "kind": "ladder",
-   "file": "../experiment11/exp11_replay.py",
+   "file": "exp6_replay_cut.py",
    "planner": {"name": "hitch"},
    "close_amount": {"left": 0.6, "right": 0.6},
-   "_about": "Coordinator 2026-12-13 (3-11's stop on contact carried to DoubleDesk): replays the body commands of the codex_dd episode named for this run in KVLA_REPLAY_MAP, in order, unchanged (3-11's exp11_replay.py); no model is called. Planner and close_amount as codex_dd, so that with the switch off it reproduces that cell. The switch is the environment's KVLA_CONTACT_GUARD_N."
+   "options": {"cut_after_close_s": 2.0},
+   "_about": "Coordinator 2026-12-13 (3-11's stop on contact carried to DoubleDesk): replays the body commands of the codex_dd episode named for this run in KVLA_REPLAY_MAP, in order, unchanged (3-11's exp11_replay.py, through exp6_replay_cut.py: from the second episode on (the g0r00 pair ran uncut, both groups), done once the time passes 2 s after the first close command, the same for D0 and D1); no model is called. Planner and close_amount as codex_dd, so that with the switch off it reproduces that cell. The switch is the environment's KVLA_CONTACT_GUARD_N."
   }
  }
 }
