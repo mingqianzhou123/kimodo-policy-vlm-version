@@ -544,7 +544,7 @@ def earliest(row, name):
         ev.append((row['fall_time'], 5, '摔倒'))
     d = row['done']
     if d.get('said') and not row['success'].get('cut'):
-        ev.append((d['time'], 6, '说了完成但没成'))
+        ev.append((d['time'] if d.get('time') is not None else row['end_time'], 6, '说了完成但没成'))
     if d.get('end_reason') in ('command_budget', 'commander_call_budget', 'refused_replies', 'time_budget'):
         ev.append((row['end_time'], 7, '名额或时间用完'))
     if not ev:
