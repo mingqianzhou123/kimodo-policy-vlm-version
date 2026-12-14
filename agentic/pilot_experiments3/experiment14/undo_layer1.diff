@@ -1,0 +1,100 @@
+--- d/versions/v8.py
++++ dno1/program.py
+@@ -237,18 +237,8 @@
+     picking = phase in ("pick", "stage", "press", "test", "verify")
+     releasing = phase in ("unload", "open", "separate", "retract", "back", "finish")
+ 
+-    if not picking and not releasing:
+-        mid = (wrist(r, "left")+wrist(r, "right"))/2
+-        if g or norm(mid-b) > 0.29:
+-            if resting:
+-                phase = "open"
+-                repairs = 0
+-            elif g and attempts < 3:
+-                attempts += 1
+-                phase, pick_out, grip_width = "pick", None, None
+-                repairs = 0
+-            else:
+-                return {"type": "done"}
++    if not picking and not releasing and g:
++        return {"type": "done"}
+ 
+     if phase in ("pick", "stage", "press", "test") and place and not g:
+         if lift_z is None:
+@@ -262,12 +252,12 @@
+         on_table = (abs((b[:2]-tc) @ tu) < te[0]+0.06
+                     and abs((b[:2]-tc) @ left(tu)) < te[1]+0.06
+                     and abs(b[2]-half_z-obj["table"]["top_z"]) < 0.08)
+-        if pick_out is None:
++        if pick_out is None or phase == "pick":
+             normals = (tu, -tu, left(tu), -left(tu))
+             radii = (te[0], te[0], te[1], te[1])
+             if on_table:
+                 k = min(range(4), key=lambda i: radii[i]-(b[:2]-tc) @ normals[i]
+-                        + 0.45*norm(b[:2]+0.38*normals[i]-p))
++                        + 0.18*norm(b[:2]+0.38*normals[i]-p))
+                 pick_out = normals[k]
+             else:
+                 d = p-b[:2]
+@@ -298,10 +288,6 @@
+             presses = 0
+             phase = "press"
+             return grasp(g, -0.045)
+-        if phase == "test" and refused:
+-            # A refused last squeeze did not establish its commanded width.
+-            phase = "press"
+-            presses = 2
+         if phase == "press":
+             if refused:
+                 repairs += 1
+@@ -325,14 +311,12 @@
+             return carry(r, vec([0, 0, 0.09]), 0.003)
+ 
+     if phase == "verify":
+-        if b[2] < lift_z+0.035 or g:
++        if g or place is None:
+             attempts += 1
+             if attempts > 3:
+                 return {"type": "done"}
+-            if g:
+-                phase = "pick"
+-                return grasp(g, -0.05)
+-            return carry(r, vec([0, 0, 0.065]), 0.004)
++            phase = "pick"
++            return grasp(g, -0.05) if g else hand("open")
+         phase = "clear_table"
+         repairs = 0
+         carry_repairs = 0
+@@ -447,12 +431,10 @@
+                 return carry(r, np.r_[lateral*u-advance*out, 0], target_z=target_z)
+ 
+     if phase == "lower":
+-        if not resting and repairs < 3 and b[2] > rest+0.009:
+-            repairs += 1
+-            target_z = {s: z-0.003*repairs for s, z in rest_wrist_z.items()}
+-            return carry(r, np.zeros(3), target_z=target_z)
+         phase = "unload"
+         repairs = 0
++        target_z = {s: z-0.003 for s, z in rest_wrist_z.items()}
++        return carry(r, np.zeros(3), target_z=target_z)
+ 
+     if phase == "unload":
+         directions = (place or {}).get("release_outward", {})
+@@ -508,17 +490,4 @@
+         else:
+             return walk(p, retreat_goal, h, allow_turn=False)
+ 
+-    if phase == "finish" and not resting and g and attempts < 3:
+-        if observation["budget"]["commands_left"] >= 10:
+-            attempts += 1
+-            repairs = 0
+-            entry_gap = 0.19
+-            pick_out = None
+-            shelf_out = None
+-            release_dirs = {}
+-            lift_z = None
+-            grip_width = None
+-            phase = "pick"
+-            return hand("close")
+-
+     return {"type": "done"}

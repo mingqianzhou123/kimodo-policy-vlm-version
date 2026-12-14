@@ -51,6 +51,7 @@ CELLS = {'l2': ('append', NOTES_HEADER, 'layer2_text.txt'),
          'probe': ('append', CAPABILITY_HEADER, 'capability_table.txt'),
          'dim': ('replace', None, 'dim_replacements.json')}
 BLIND_CELLS = ('blind', 'blind2')
+FIXED_CELLS = ('dv8', 'dno1', 'dno2', 'dno3')   # D's final program and its undo variants: only the check action
 D_V0_SHA256 = 'ad84acacdb8d25c3'   # first 16 hex digits of cell D's versions/v0.py
 CURRENT_HEADER = 'CURRENT PROGRAM\nThis is the program written earlier from the description above:\n'
 REVISE = ('Revision {n} of 8. No episode has been run and nothing was simulated: there is no log and no result to report. '
@@ -217,7 +218,7 @@ def selfcheck(cell, run, timeout_s=120):
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('action', choices=['prompt', 'write', 'selfcheck', 'check', 'blind'])
-    p.add_argument('--cell', required=True, choices=sorted(CELLS)+list(BLIND_CELLS))
+    p.add_argument('--cell', required=True, choices=sorted(CELLS)+list(BLIND_CELLS)+list(FIXED_CELLS))
     p.add_argument('--samples', help="development run whose call log gives the sample observations (cell B's)")
     a = p.parse_args()
     if a.action == 'prompt':       # the checks and what changed, never the prompt itself
@@ -232,10 +233,12 @@ def main():
             raise SystemExit('blind is for the blind-revision cells')
         blind(a.cell)
     elif a.action == 'write':
-        if a.cell in BLIND_CELLS:
-            raise SystemExit('the blind-revision cells are written with the blind action')
+        if a.cell not in CELLS:
+            raise SystemExit('write is for the cells written from cell B\'s prompt')
         write(a.cell)
     elif a.action == 'selfcheck':
+        if a.cell in FIXED_CELLS:
+            raise SystemExit('these programs are not sent back to any model: use check')
         selfcheck(a.cell, a.samples)
     else:                          # run by selfcheck in its own process; every cell here has the tool block, as B
         print(json.dumps(wp.check_program(wp.cell_folder(a.cell)/'program.py', a.samples, True)))
