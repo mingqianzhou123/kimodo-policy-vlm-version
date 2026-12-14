@@ -17,6 +17,10 @@ HEFT's own MuJoCo model (``configs/heft-dynamics.json``, applied with the armatu
 At creation, ``heft-port.json`` in the run folder records the port checks: joint order, gains, effort limits,
 control timing, the root body, and the masses of the hand links. Every control step adds the gyro and quaternion
 convention checks to running maxima written at the end of the episode.
+
+Experiment 3-11's stop on contact (``KVLA_CONTACT_GUARD_N``, set up by ``arena/command_loop.py``): each decoded frame
+is passed through the guard (a stopped arm keeps its measured joints for the rest of its hand_pose command) before
+HEFT reads it and before it becomes the reference reported back. Off, nothing here changes.
 """
 import importlib
 from collections import deque
@@ -90,6 +94,15 @@ def attach(provider, env, run):
         action = provider._infer_lerobot_semantic_action()
         provider._apply_lerobot_semantic_action(action)
         payload = provider._raw_pose_payload
+        guard = getattr(provider, '_kvla_guard', None)
+        if guard is not None:   # experiment 3-11: the command this row belongs to; stopped arms held
+            tags = provider._kvla_guard_tags
+            provider._kvla_active = tags.popleft() if tags else None
+            for p in (payload, provider._latest_pose_payload):
+                if isinstance(p, dict) and 'joint_pos' in p:
+                    shape = np.shape(p['joint_pos'])
+                    p['joint_pos'] = np.asarray(guard.apply(provider._kvla_active, np.asarray(p['joint_pos'], float).reshape(-1)),
+                                                dtype=np.float32).reshape(shape)
         frames.append((np.asarray(payload['body_pos'], float).copy(), np.asarray(payload['body_quat_w'], float).copy(),
                        np.asarray(payload['joint_pos'], float).copy()))
         ref = Reference(*(np.array([f[k] for f in frames]) for k in range(3)))
@@ -119,6 +132,7 @@ def attach(provider, env, run):
     def reset_frames():
         frames.clear()   # the tracker's own histories stay warm, as SONIC's do
 
+    provider._heft_frames, provider._heft_lag = frames, LAG     # experiment 3-11's stop on contact holds these
     provider._run_gear_sonic_from_vla = from_vla
     provider._heft_reset = reset_frames
     provider._heft_checks = checks
