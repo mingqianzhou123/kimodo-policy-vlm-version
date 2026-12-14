@@ -136,3 +136,42 @@ def test_blind_rounds_continue_one_session(tmp_path, monkeypatch):
     assert session['rounds'] == 8 and session['turns'] == 9 and len(session['chars']) == 8
     w.blind('blind')                      # nothing left to do
     assert len(calls) == 8
+
+
+def test_undo_and_blind_verdict_lines():
+    import p3e14_analysis as an
+    # supports: at least 25 points down with p < 0.01 and lower than both other variants
+    assert an.undo_verdict(27, {1: (25, .5), 2: (10, 1e-4), 3: (26, 1.)}, 30) == '支持'
+    assert an.undo_verdict(27, {1: (9, 1e-4), 2: (10, 1e-4), 3: (26, 1.)}, 30) == '说明不了'      # not the largest drop
+    assert an.undo_verdict(27, {1: (10, 1e-4), 2: (10, 1e-4), 3: (26, 1.)}, 30) == '说明不了'     # a tie is not 'more'
+    assert an.undo_verdict(27, {1: (25, .5), 2: (24, .25), 3: (26, 1.)}, 30) == '不成立'          # at most 3 fewer
+    assert an.undo_verdict(27, {1: (25, .5), 2: (20, .02), 3: (26, 1.)}, 30) == '说明不了'
+    assert an.undo_verdict(27, {1: (25, .5), 2: (19, .02), 3: (26, 1.)}, 30) == '说明不了'        # 26.7 points, p not < 0.01
+    assert an.undo_verdict(27, {1: None, 2: (10, 1e-4), 3: (26, 1.)}, 30).startswith('支持（')
+    assert an.undo_verdict(27, {1: (25, .5), 2: None, 3: (26, 1.)}, 30).startswith('说明不了（')
+    assert an.blind_verdict(11).startswith('不成立') and an.blind_verdict(3).startswith('支持')
+    assert an.blind_verdict(4) == an.blind_verdict(10) == '说明不了'
+
+
+def test_stage_readouts():
+    import p3e14_analysis as an
+    layer = {'name': 'shelf_target_layer', 'min': [1, -.3, .9], 'max': [1.4, .3, 1.0]}
+    scene = {'objects': [{'name': 'box', 'position': [0, 0, .8]}, layer]}
+
+    def step(t, z, closed, x=0.):
+        return {'time': t, 'hands_closed': [closed, closed], 'objects': [{'name': 'box', 'position': [x, 0, z]}]}
+    cmd = lambda t, kind: {'time': t, 'type': kind}
+    # lifted at t=2, the first walk after it starts at t=3 with the box still held; ends on the board, hands open
+    steps = [step(0, .8, False), step(1, .8, True), step(2, .9, True), step(3, .9, True), step(4, 1.1, True, 1.2),
+             step(5, 1.1, False, 1.2)]
+    e = {'scene': scene, 'steps': steps, 'commands': [cmd(.5, 'walk'), cmd(1.5, 'hand_pose'), cmd(3, 'walk')], 'episode': None}
+    assert an.stage_readouts(e, None, .05) == {'lifted': True, 'held_at_carry_start': True, 'on_board': True}
+    # cut at t=4: still in the hands over the board -> not put down
+    assert an.stage_readouts(e, 4, .05) == {'lifted': True, 'held_at_carry_start': True, 'on_board': False}
+    # dropped before the first walk after the lift
+    steps2 = [step(0, .8, False), step(1, .9, True), step(2, .8, True), step(3, .8, True)]
+    e2 = {'scene': scene, 'steps': steps2, 'commands': [cmd(2, 'turn')], 'episode': None}
+    assert an.stage_readouts(e2, None, .05) == {'lifted': True, 'held_at_carry_start': False, 'on_board': False}
+    # never lifted; no walk after a lift
+    e3 = {'scene': scene, 'steps': steps2[:1], 'commands': [], 'episode': None}
+    assert an.stage_readouts(e3, None, .05) == {'lifted': False, 'held_at_carry_start': False, 'on_board': False}
