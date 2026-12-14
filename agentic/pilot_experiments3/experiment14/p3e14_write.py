@@ -11,6 +11,12 @@ and its sha256 is checked. Cells:
 - ``dim``: the base with the sentences listed in ``dim_replacements.json`` replaced (each must occur exactly once);
   nothing appended.
 
+- ``blind``, ``blind2`` (README '读法修订' part 2): a fresh session whose first input is cell D's first prompt (checked
+  to be cell B's, byte for byte) with ``dim_replacements.json`` applied, then CURRENT_HEADER, cell D's draft
+  (versions/v0.py, path from KVLA_P3E14_D_V0, sha256 checked) in a python block and the revision instruction; rounds
+  2-8 continue the session with the revision instruction alone. No episode summary, no simulator between rounds.
+  Versions: v0 = D's draft, v1..v8 = the replies.
+
 Everything else is experiment 5's writer (``exp5_write_program``): the same Codex command and model, a fresh session, the
 same saving of prompts, events and versions, the same self-check on the same sample observations (at most 3 rounds).
 Programs go under KVLA_EXP5_PROGRAMS/<cell>/, which for this experiment points at its own folder (experiment 5's
@@ -44,6 +50,12 @@ CELLS = {'l2': ('append', NOTES_HEADER, 'layer2_text.txt'),
          'ctl': ('append', NOTES_HEADER, 'control_text.txt'),
          'probe': ('append', CAPABILITY_HEADER, 'capability_table.txt'),
          'dim': ('replace', None, 'dim_replacements.json')}
+BLIND_CELLS = ('blind', 'blind2')
+D_V0_SHA256 = 'ad84acacdb8d25c3'   # first 16 hex digits of cell D's versions/v0.py
+CURRENT_HEADER = 'CURRENT PROGRAM\nThis is the program written earlier from the description above:\n'
+REVISE = ('Revision {n} of 8. No episode has been run and nothing was simulated: there is no log and no result to report. '
+          'Check the program again and improve it. Reply with the whole program in one ```python code block.')
+BLIND_ROUNDS = 8
 SELFCHECK_FIX = ('Your program was loaded and called on the sample observations given above (nothing was simulated). '
                  'It failed:\n\n{errors}\n\nFix it and reply with the whole program in one ```python code block.')
 
@@ -110,6 +122,46 @@ def describe(cell, base, prompt):
     return out
 
 
+def blind_first_prompt(base, draft, folder=HERE):
+    """Round 1 of the blind-revision cell: D's first prompt with the size sentences corrected, D's draft, the
+    revision instruction."""
+    corrected = replaced(base, json.loads((Path(folder)/'dim_replacements.json').read_text())['replacements'])
+    return corrected+'\n'+CURRENT_HEADER+'```python\n'+draft.rstrip('\n')+'\n```\n\n'+REVISE.format(n=1)+'\n'
+
+
+def blind(cell):
+    """All 8 blind revision rounds, one Codex turn each; a call after an interruption goes on with the next round."""
+    folder = wp.cell_folder(cell)
+    path = folder/'session.json'
+    if not path.exists():
+        base = base_prompt()
+        d_prompt = os.environ.get('KVLA_P3E14_D_PROMPT')
+        if not d_prompt or Path(d_prompt).read_bytes().decode() != base:
+            raise SystemExit("KVLA_P3E14_D_PROMPT is not set or cell D's first prompt is not cell B's, byte for byte")
+        draft = Path(os.environ['KVLA_P3E14_D_V0']).read_bytes().decode()
+        if not sha(draft).startswith(D_V0_SHA256):
+            raise SystemExit(f"not cell D's draft: sha256 {sha(draft)[:16]}, expected {D_V0_SHA256}")
+        folder.mkdir(parents=True, exist_ok=True)
+        wp.save_version(folder, 0, draft)
+        session = {'cell': cell, 'thread_id': None, 'turns': 1, 'rounds': 0, 'failure': None, 'chars': [],
+                   'base_sha256': sha(base)[:16], 'draft_sha256': sha(draft)[:16]}
+        (folder/'first-prompt.txt').write_text(blind_first_prompt(base, draft))
+        path.write_text(json.dumps(session))
+    session = json.loads(path.read_text())
+    while session['rounds'] < BLIND_ROUNDS:
+        n = session['rounds']+1
+        prompt = (folder/'first-prompt.txt').read_text() if n == 1 else REVISE.format(n=n)+'\n'
+        reply, thread, _, failure = wp.run_codex(folder, n, prompt, session=session['thread_id'])
+        program = wp.extract_program(reply)
+        session.update(thread_id=thread, turns=n+1, rounds=n, failure=failure)
+        session['chars'].append({'round': n, 'input': len(prompt), 'output': len(reply or ''), 'program': len(program or '')})
+        path.write_text(json.dumps(session))
+        if failure:      # Codex's own failure (usage limit, sign-in, connection): stop and report, no substitute model
+            raise SystemExit(f'Codex failed in round {n}: {failure}')
+        wp.save_version(folder, n, program)
+        print(json.dumps({'cell': cell, 'round': n, 'program': program is not None, **session['chars'][-1]}), flush=True)
+
+
 def write(cell):
     folder = wp.cell_folder(cell)
     if (folder/'session.json').exists():
@@ -164,8 +216,8 @@ def selfcheck(cell, run, timeout_s=120):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument('action', choices=['prompt', 'write', 'selfcheck', 'check'])
-    p.add_argument('--cell', required=True, choices=sorted(CELLS))
+    p.add_argument('action', choices=['prompt', 'write', 'selfcheck', 'check', 'blind'])
+    p.add_argument('--cell', required=True, choices=sorted(CELLS)+list(BLIND_CELLS))
     p.add_argument('--samples', help="development run whose call log gives the sample observations (cell B's)")
     a = p.parse_args()
     if a.action == 'prompt':       # the checks and what changed, never the prompt itself
@@ -175,7 +227,13 @@ def main():
         if a.samples:              # cell B's prompt rebuilt by today's code from the same samples: the same bytes?
             out['rebuilt_b_prompt_identical'] = wp.interface_text('b', a.samples) == base
         print(json.dumps(out))
+    elif a.action == 'blind':
+        if a.cell not in BLIND_CELLS:
+            raise SystemExit('blind is for the blind-revision cells')
+        blind(a.cell)
     elif a.action == 'write':
+        if a.cell in BLIND_CELLS:
+            raise SystemExit('the blind-revision cells are written with the blind action')
         write(a.cell)
     elif a.action == 'selfcheck':
         selfcheck(a.cell, a.samples)

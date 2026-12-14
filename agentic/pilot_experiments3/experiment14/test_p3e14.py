@@ -91,3 +91,48 @@ def test_bands():
     assert an.band(4, 0, 4, 0, 30) == '说明不了'
     assert an.band(3, 0, 3, 0, 30) == '≤ 3 个'
     assert an.band(0, 0, 0, 0, 30) == '≤ 3 个'
+
+
+def test_blind_first_prompt_and_instruction(tmp_path):
+    reps = [{'old': '0.2 m to either side of its centre line', 'new': '0.1 m to either side of its centre line'}]
+    (tmp_path/'dim_replacements.json').write_text(json.dumps({'replacements': reps}))
+    prompt = w.blind_first_prompt(BASE, 'def act(observation, error):\n    return None\n\n', tmp_path)
+    corrected = BASE.replace(reps[0]['old'], reps[0]['new'])
+    assert prompt == (corrected+'\n'+w.CURRENT_HEADER+'```python\ndef act(observation, error):\n    return None\n```\n\n'
+                      + w.REVISE.format(n=1)+'\n')
+    assert wp.extract_program(prompt) == 'def act(observation, error):\n    return None\n'
+    readme = (HERE/'README.md').read_text()
+    assert w.REVISE in readme
+    for line in w.CURRENT_HEADER.strip().split('\n'):
+        assert line in readme
+    for word in ('success', 'failed', 'lifted', 'summary', 'SUMMARY'):
+        assert word not in w.REVISE
+
+
+def test_blind_rounds_continue_one_session(tmp_path, monkeypatch):
+    base, draft = BASE, 'def act(observation, error):\n    return None\n'
+    (tmp_path/'b.txt').write_text(base)
+    (tmp_path/'v0.py').write_text(draft)
+    monkeypatch.setattr(w, 'B_SHA256', w.sha(base)[:16])
+    monkeypatch.setattr(w, 'D_V0_SHA256', w.sha(draft)[:16])
+    for k, v in (('KVLA_P3E14_B_PROMPT', tmp_path/'b.txt'), ('KVLA_P3E14_D_PROMPT', tmp_path/'b.txt'),
+                 ('KVLA_P3E14_D_V0', tmp_path/'v0.py'), ('KVLA_EXP5_PROGRAMS', tmp_path/'programs')):
+        monkeypatch.setenv(k, str(v))
+    calls = []
+
+    def fake(folder, k, prompt, session=None, timeout_s=1800):
+        calls.append((k, prompt, session))
+        return f'ok\n```python\n# round {k}\ndef act(observation, error):\n    return None\n```', 'thread-1', [], None
+    monkeypatch.setattr(wp, 'run_codex', fake)
+    w.blind('blind')
+    assert [c[0] for c in calls] == list(range(1, 9))
+    assert calls[0][2] is None and all(c[2] == 'thread-1' for c in calls[1:])
+    assert calls[0][1].endswith(w.REVISE.format(n=1)+'\n') and draft.strip() in calls[0][1]
+    assert [c[1] for c in calls[1:]] == [w.REVISE.format(n=n)+'\n' for n in range(2, 9)]
+    folder = tmp_path/'programs'/'blind'
+    assert (folder/'versions'/'v0.py').read_text() == draft
+    assert (folder/'program.py').read_text().startswith('# round 8')
+    session = json.loads((folder/'session.json').read_text())
+    assert session['rounds'] == 8 and session['turns'] == 9 and len(session['chars']) == 8
+    w.blind('blind')                      # nothing left to do
+    assert len(calls) == 8
