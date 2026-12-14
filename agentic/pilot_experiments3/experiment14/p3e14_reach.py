@@ -13,6 +13,7 @@ overrides. Printed (pelvis frame: forward, left, up; all joints at 0 unless said
               range; (2) the largest over all seven arm joints within their ranges (random search, then refined)
   forward     with the waist at 0: the farthest forward of the pelvis origin the right wrist gets over the arm joints,
               and its height above the pelvis there
+  pitched     the same with everything above the pelvis origin pitched forward 0 and 45 degrees as one piece
 """
 import os
 import sys
@@ -89,6 +90,14 @@ def main(argv):
     print('forward, waist 0: wrist at most %.3f m ahead of the pelvis origin, there %.3f m to the left and %.3f m above it'
           % (v, w[1], w[2]))
     print('elbow range rad', [round(float(lo[3]), 2), round(float(hi[3]), 2)])
+    # cell 1c, item a: the same search with everything above the pelvis origin pitched forward as one piece (the
+    # interface's torso_pitch goes up to 45 degrees); geometry of the model, not a simulator episode
+    for pitch in (0., 45.):
+        a = np.radians(pitch)
+        tilt = np.array([[np.cos(a), 0, np.sin(a)], [0, 1, 0], [-np.sin(a), 0, np.cos(a)]])
+        v, q = search(m, d, adr, lo, hi, lambda: float((tilt @ rel(d.xpos[wr]))[0]), rng)
+        w = tilt @ rel(d.xpos[wr])
+        print('pitched %g deg about the pelvis origin: wrist at most %.3f m ahead of it, there %.3f m above it' % (pitch, v, w[2]))
 
 
 if __name__ == '__main__':

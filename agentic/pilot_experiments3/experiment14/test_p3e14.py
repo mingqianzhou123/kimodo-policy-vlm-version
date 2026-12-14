@@ -3,6 +3,8 @@ bands. No simulator, no Codex."""
 import json
 from pathlib import Path
 
+import numpy as np
+
 import pytest
 
 import exp5_write_program as wp
@@ -175,3 +177,93 @@ def test_stage_readouts():
     # never lifted; no walk after a lift
     e3 = {'scene': scene, 'steps': steps2[:1], 'commands': [], 'episode': None}
     assert an.stage_readouts(e3, None, .05) == {'lifted': False, 'held_at_carry_start': False, 'on_board': False}
+
+
+class FakeScript:
+    task, stop_after, hold_extra_m = 'pp_box', None, .01
+    grasp = {'box_half_m': .105, 'fist_offset_m': .05, 'squeeze_m': .025}
+
+    def plan_box(self, observation):
+        pass
+
+    def held_move(self, observation, dz, duration_s=None):
+        w = observation['robot']['wrists']
+        return {'type': 'hand_pose', 'duration_s': float(duration_s or 1.),
+                'hands': {s: {'position': (np.asarray(w[s]['position'])+[0, 0, dz]).tolist()} for s in ('left', 'right')}}
+
+
+class FakeReference:
+    limits = None
+
+    def __init__(self, n):
+        self.script, self.n = FakeScript(), n
+
+    def next(self, observation, image=None, error=None):
+        self.n -= 1
+        return {'source': 'scripted', 'raw': None, 'error': None,
+                'command': {'type': 'hand', 'left': 'close', 'right': 'close'} if self.n >= 0 else {'type': 'done'}}
+
+
+def probe_observation(box_z, hands='close', forward=.3, above=.2, status='completed'):
+    wrist = lambda y: {'position': [forward, y, .78+above]}
+    return {'robot': {'pelvis': [0., 0., .78], 'heading_deg': 0., 'hands': {'left': hands, 'right': hands},
+                      'wrists': {'left': wrist(.13), 'right': wrist(-.13)}},
+            'objects': [{'name': 'box', 'position': [forward, 0., box_z]}], 'last_command': {'status': status}}
+
+
+def test_probe_press_sequence():
+    import p3e14_probe as pr
+    globals()['waypoints'] = lambda *a: {}                  # the module global the probe replaces (plan_box's globals)
+    probe = pr.Probe(FakeReference(2), {'mode': 'press', 'half_width_m': .12, 'out_steps': 3})
+    assert probe.script.stop_after == 'hold'
+    table = probe_observation(.80, 'open')
+    assert probe.next(table)['probe'] == {'stage': 'reference'} and probe.rest_z == .80
+    assert probe.next(table)['probe'] == {'stage': 'reference'}
+    held = probe_observation(.98)
+    labels, record = [], probe.next(held)                   # the reference says done: the probe's first command
+    while record['command']['type'] != 'done':
+        assert record['budget_exempt'] and record['error'] is None
+        labels.append(record['probe']['label'])
+        if labels[-1] == 'lower':
+            assert abs(record['raw']['hands']['left']['position'][2]-(.98-.18)) < 1e-9
+        record = probe.next(probe_observation(.80, 'open' if 'open' in labels else 'close'))
+    assert labels == ['lower', 'rest', 'open', 'out', 'out', 'out']
+    out = probe.outward(held)['hands']
+    assert abs(out['left']['position'][1]-.14) < 1e-9 and abs(out['right']['position'][1]+.14) < 1e-9
+    # the reference ended without the box in the hands: nothing is probed
+    probe = pr.Probe(FakeReference(0), {'mode': 'press'})
+    assert probe.next(table)['probe']['stage'] == 'end'
+
+
+def test_probe_carry_sequence_and_widths():
+    import p3e14_probe as pr
+    globals()['waypoints'] = lambda *a: {}
+    probe = pr.Probe(FakeReference(0), {'mode': 'carry', 'cells': [[.30, .20], [.20, .20]]})
+    probe.rest_z = .80
+    held = probe_observation(.98)
+    labels = []
+    record = probe.next(held)
+    while record['command']['type'] != 'done' and len(labels) < 40:
+        labels.append(record['probe']['label'])
+        if labels[-1] == 'move':                            # one step of at most 12 cm toward the cell, back here
+            assert record['probe']['cell'] == (.20, .20)
+            assert abs(record['raw']['hands']['left']['position'][0]-.20) < 1e-9
+            held = probe_observation(.98, forward=.20)
+        record = probe.next(held)
+    tries = ['walk_back', 'walk_forward', 'turn_left', 'turn_right']
+    assert labels == ['step_back']+tries+['move']+tries
+    # dropped: the episode ends
+    probe = pr.Probe(FakeReference(0), {'mode': 'carry', 'cells': [[.30, .20]]})
+    probe.rest_z = .80
+    assert probe.next(probe_observation(.98))['probe']['label'] == 'step_back'
+    assert probe.next(probe_observation(.80))['command']['type'] == 'done'
+    # the width replacement: the reference's own width leaves the targets alone, another one moves both wrists
+    base = lambda *a: {'squeeze': np.array([[0, .13, 1.], [0, -.13, 1.]]), 'lift': np.array([[0, .13, 1.2], [0, -.13, 1.2]])}
+    cfg = {'box_half_m': .105, 'fist_offset_m': .05, 'squeeze_m': .025}
+    same = pr.pressed(base, lambda: (.130, .130))(None, None, None, cfg)
+    assert same['squeeze'][0, 1] == .13
+    moved = pr.pressed(base, lambda: (.12, .12))(None, None, None, cfg)
+    assert abs(moved['squeeze'][0, 1]-.12) < 1e-12 and abs(moved['lift'][1, 1]+.12) < 1e-12
+    config = json.loads((HERE/'p3e14_probe_harness.json').read_text())
+    assert all(c['reference'] == 'scripted_hitch_main2' and c['file'] == 'p3e14_probe.py' for c in config['commanders'].values())
+    assert sorted(map(tuple, config['commanders']['probe_carry_a']['cells'])) == sorted(map(tuple, config['commanders']['probe_carry_c']['cells']))
