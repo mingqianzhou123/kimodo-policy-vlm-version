@@ -67,7 +67,7 @@ def test_selfcheck_text_and_headers_are_the_written_ones():
 def test_entries_are_program_b_with_another_folder():
     config = load_config(HERE/'p3e14_harness.json')
     b = config['commanders']['program_b']
-    for cell in w.CELLS:
+    for cell in list(w.CELLS)+['dv8', 'dno1', 'dno2', 'dno3', 'blind', 'blind2']:
         e = config['commanders'][f'program_{cell}']
         assert e['cell'] == cell
         for key in ('kind', 'arm', 'tool', 'limits_from', 'planner'):
