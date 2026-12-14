@@ -1,0 +1,71 @@
+{
+ "_about": "Batch 3, experiment 14 (README.md here): programs written by Codex without practice from cell B's prompt with one change each (p3e14_write.py). Every entry is experiment 5's program_b entry with another program folder (KVLA_EXP5_PROGRAMS/<cell>/program.py); paths resolve from this folder.",
+ "extends": "../../pilot_experiments2/experiment5/exp5_harness.json",
+ "commanders": {
+  "program_l2": {
+   "kind": "ladder",
+   "file": "../../pilot_experiments2/experiment5/exp5_arms.py",
+   "arm": "program",
+   "cell": "l2",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Main cell: cell B's prompt plus the layer-2 text taken from program D's modifications (layer2_text.txt)."
+  },
+  "program_l2r": {
+   "kind": "ladder",
+   "file": "../../pilot_experiments2/experiment5/exp5_arms.py",
+   "arm": "program",
+   "cell": "l2r",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "The main cell generated a second time (same prompt, a fresh Codex session)."
+  },
+  "program_ctl": {
+   "kind": "ladder",
+   "file": "../../pilot_experiments2/experiment5/exp5_arms.py",
+   "arm": "program",
+   "cell": "ctl",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Control text: cell B's prompt plus a text of similar length with only layer-1 and layer-3 content (control_text.txt)."
+  },
+  "program_dim": {
+   "kind": "ladder",
+   "file": "../../pilot_experiments2/experiment5/exp5_arms.py",
+   "arm": "program",
+   "cell": "dim",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Cell B's prompt with only the three robot-size sentences corrected (dim_replacements.json); no added text."
+  },
+  "program_probe": {
+   "kind": "ladder",
+   "file": "../../pilot_experiments2/experiment5/exp5_arms.py",
+   "arm": "program",
+   "cell": "probe",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../../pilot_experiments2/experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Cell B's prompt plus the capability table measured by task-independent scripted probes (capability_table.txt)."
+  }
+ }
+}
