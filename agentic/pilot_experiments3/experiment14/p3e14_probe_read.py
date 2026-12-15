@@ -21,7 +21,7 @@ import sys
 import numpy as np
 
 HERE = Path(__file__).resolve().parent
-sys.path.insert(0, str(HERE.parents[1]/'pilot_experiments2'))
+sys.path.insert(0, str(HERE.parents[1]/'scripts'))
 from paths import RUNS  # noqa: E402
 
 TOUCH_HW = .155
