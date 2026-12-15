@@ -1,0 +1,20 @@
+--- d/versions/v8.py
++++ dno3/program.py
+@@ -368,7 +368,7 @@
+     front = c+out*e[1]
+     stage = front+out*0.65
+     inside = float((front-b[:2]) @ out)
+-    desired_depth = min(e[1], half_depth+0.056)
++    desired_depth = min(e[1], half_depth+0.035)
+     dz = rest+clearance-b[2]
+ 
+     if phase == "travel":
+@@ -440,7 +440,7 @@
+             if phase == "insert":
+                 previous_depth = inside
+                 insertions += 1
+-                lateral = float(np.clip((c-b[:2]) @ u, -0.035, 0.035))
++                lateral = float((c-b[:2]) @ u)
+                 advance = float(np.clip(desired_depth+0.006-inside, 0.0,
+                                         0.13 if not repairs else 0.052))
+                 target_z = {s: z+clearance for s, z in rest_wrist_z.items()}
