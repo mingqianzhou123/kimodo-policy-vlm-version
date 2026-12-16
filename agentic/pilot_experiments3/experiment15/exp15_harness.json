@@ -1,0 +1,37 @@
+{
+ "_about": "Experiment 3-15 (README.md): Qwen3.8-27B, untrained, as the commander on SIMPLE XMovePick, turn by turn (qwen_turn) and with a streaming harness (qwen_stream). Everything else is experiment 3-10's configuration (tasks, budgets, limits, planner), read by agentic/scripts/serve_oracle.py --command-loop with --command-task simple_xmove_pick --tracker heft; the simulator side is experiment10/simple_bridge.py.",
+ "extends": "../experiment10/exp10_harness.json",
+ "qwen_local": {
+  "_about": "The endpoint both cells ask: qwen_serve.py on this machine (4-bit NF4, one copy per card), greedy, thinking off, at most 400 new tokens per decision (as experiment 3's qwen38_27b entry: temperature 0, 400 tokens, thinking off). The current image is sent enlarged twice (1280 x 720).",
+  "model": "Qwen/Qwen3.8-27B",
+  "base_url": "http://127.0.0.1:8791/v1",
+  "request": {"max_tokens": 400, "temperature": 0},
+  "timeout_s": 600,
+  "image_scale": 2
+ },
+ "commanders": {
+  "qwen_turn": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "turn", "model": "qwen_local", "max_tokens": 400,
+   "planner": {"name": "hitch"},
+   "_about": "Cell A: 3-10's model cell with Qwen in place of Codex (image coordinates in Qwen's 0..1000 units), one image per call, every command executed whole. The bridge runs with --truth log --isaac."
+  },
+  "qwen_stream": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "stream", "model": "qwen_local", "max_tokens": 400, "watch_tokens": 40,
+   "planner": {"name": "hitch"},
+   "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
+   "_about": "Cell B: cell A plus the streaming harness: a look every 1.0 s of simulated time while a command runs (continue or stop), and the last 3 captures in every call."
+  },
+  "stream_check": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "check", "reference": "scripted_pick",
+   "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
+   "stops": [["walk", 1, 1], ["hand_pose", 1, 1], ["hand_pose", 4, 1]],
+   "_about": "No model (development check of the stop): 3-10's fixed pick script drives with ground truth (bridge --truth commander); the first walk is stopped at its first look, so are the first hand_pose (the pre-reach) and the fourth (the lift, after its two issues of the pre-reach and the reach); each stopped step is issued again from where the robot is."
+  },
+  "stream_check_none": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "check", "reference": "scripted_pick",
+   "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
+   "stops": [],
+   "_about": "As stream_check with no stop: looks are taken and nothing else differs from scripted_pick (the looks themselves must not change the motion)."
+  }
+ }
+}

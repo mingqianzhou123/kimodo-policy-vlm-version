@@ -127,6 +127,8 @@ if a.command_loop:
     if a.contact_guard_n or a.grip_hold:   # experiment 3-11 (off by default: the configuration is then unchanged)
         config['switches'] = {'contact_guard_n': a.contact_guard_n, 'grip_hold': a.grip_hold}
         config['planner'] = {**config['planner'], 'grip_hold': a.grip_hold}
+    if spec.get('stream'):   # experiment 3-15: the commander is asked while a command runs (kimodo_vla/agent/loop.py)
+        config['stream'] = spec['stream']
     if a.done_tail_s:   # experiment 5: the state some seconds after done (off by default)
         config['budgets'] = {**config.get('budgets', {}), 'done_tail_s': a.done_tail_s}
     policy = CommandLoopPolicy(a.checkpoint, a.text_cache, a.run, config=config, task_text=task['task_text'],

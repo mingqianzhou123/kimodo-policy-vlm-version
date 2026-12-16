@@ -79,6 +79,8 @@ SETTINGS.update(hitch_python=None, hand='dex3', walk_palms=[.10, .30, .95],
                 slower_when_carrying=True,    # walks with a hand closed at HITCH's slower timing
                 wrist_tolerance_m=.05, wrist_tolerance_deg=20.,   # wrist_feedback: the judge's wrist_arrival_m / _deg
                 grip_hold=False, grip_hold_inward_m=GRIP_INWARD_M, grip_hold_s=1.)   # experiment 3-11, off by default
+SETTINGS.update(halt_walk_s=1.2, halt_foot_m=.01)    # streaming (halt): how far a stopped walk may still go; "on the ground"
+FEET = ('left_ankle_roll_link', 'right_ankle_roll_link')
 
 
 def wrap_deg(angle):
@@ -107,6 +109,16 @@ def world_to_rows(world, heading, hands):
     rows[:, 9:38] = world[1:, 7:][:, FROM_HITCH]
     rows[:, 38:40] = hands
     return rows
+
+
+def feet_height(rows, fk):
+    """Height of both ankle links [T, 2] at each 40-d row (the row's own root height, tilt and joints)."""
+    out = np.zeros((len(rows), 2))
+    for i, row in enumerate(np.asarray(rows, float)):
+        columns = row[3:9].reshape(3, 2)
+        rotation = np.c_[columns, np.cross(columns[:, 0], columns[:, 1])]
+        out[i] = fk(row[9:38], np.array([0., 0., row[2]]), rotation, body_names=FEET)[0][:, 2]
+    return out
 
 
 class HitchClient:
@@ -150,6 +162,8 @@ class KinematicPlanner(Planner):
         self.queue = None
         self.log = []
         self.squeeze_pending = False
+        self.move = self.reach = None
+        self.torso_before = (0, 0)
 
     def connect(self):
         if self.client is None:
@@ -280,6 +294,40 @@ class KinematicPlanner(Planner):
                 return rows
         return None
 
+    # ---- streaming: ending a command early (loop.py ``stream``) ---------------------------------
+    def pending(self):
+        """Rows planned and not yet handed out."""
+        return 0 if self.queue is None else len(self.queue)
+
+    def halt(self, obs):
+        """End the running command early: the rows not yet handed out are dropped and nothing follows them (no
+        correction walk, no wrist feedback, no squeeze). A walk or turn is not cut in the middle of a step: it goes on
+        to its next row with both feet on the ground (each ankle within ``halt_foot_m`` of its lowest height in the
+        rest of the plan), at most ``halt_walk_s`` further; with no such row in that time it is walked to its end.
+        Returns what was done; the rows kept are handed out by ``chunk`` as usual."""
+        queue = self.queue if self.queue is not None else np.zeros((0, 40))
+        walking = self.move is not None
+        self.move = self.reach = None
+        self.squeeze_pending = False
+        keep, how = 0, 'cut'
+        if walking and len(queue):
+            heights = feet_height(queue, self.fk)
+            grounded = np.all(heights <= heights.min(axis=0)+self.settings['halt_foot_m'], axis=1)
+            within = np.flatnonzero(grounded[:max(1, int(round(self.settings['halt_walk_s']*50)))])
+            keep, how = (int(within[0])+1, 'both_feet_down') if len(within) else (len(queue), 'walked_to_end')
+        elif not len(queue):
+            how = 'nothing_left'
+        if how == 'cut' and tuple(self.torso) != tuple(self.torso_before):
+            # the plan was leaning the torso and stops part of the way: the next plan starts from the lean the
+            # reference has now (HITCH's torso steps are 5 degrees), not from where this plan would have ended
+            now = body_state(obs, self.fk, 'reference')['torso_pitch_deg']
+            self.torso = (int(np.clip(5*round(now/5), 0, 45)), self.torso[1])
+        self.queue = queue[:keep]
+        record = {'time': obs['time'], 'how': how, 'rows_dropped': int(len(queue)-keep), 'rows_left': int(keep),
+                  'torso': list(self.torso)}
+        self.log.append({'time': obs['time'], 'halt': record})
+        return record
+
     def correct_wrists(self, obs):
         """wrist_feedback: plan the reach again with each wrist that is off aimed beyond its target; None when both
         arrived (or the planner refuses the corrected reach)."""
@@ -407,6 +455,7 @@ class KinematicPlanner(Planner):
             raise ValueError(f"HITCH refused: {reply.get('code')}: {reply.get('error')}" + (f' {json.dumps(details)}' if details else ''))
         if not reply.get('passed'):
             raise ValueError(f"HITCH checks failed: {[f.get('name') for f in reply.get('failures', [])]}")
+        self.torso_before = tuple(self.torso)
         self.torso = tuple(reply.get('end_torso') or (0, 0))
         self.queue = world_to_rows(reply['world'], self.heading, self.hands)
         return {'hitch_request': reply.get('request', request), 'duration_s': reply.get('duration_s'),
