@@ -140,12 +140,13 @@ def check_points(value):
 class FramesBackend(LocalOpenAIBackend):
     """The local endpoint (``qwen_serve.py``, or vLLM) asked with several images: ``ask(images, prompt, max_tokens)``,
     the images oldest first. The last one is enlarged ``image_scale`` times (config, default 1); ``max_tokens`` is the
-    reply's limit for this call."""
+    reply's limit for this call and ``think`` whether the model thinks before answering (the thinking counts toward
+    the limit)."""
 
     def __init__(self, config, post=None):
         super().__init__(config, post)
         self.scale = int(config.get('image_scale', 1))
-        self.earlier, self.limit = [], None
+        self.earlier, self.limit, self.think = [], None, False
 
     def request(self, prompt, image_b64):
         url, headers, body = super().request(prompt, image_b64)
@@ -153,20 +154,24 @@ class FramesBackend(LocalOpenAIBackend):
         body['messages'][0]['content'] = self.earlier+content
         if self.limit:
             body['max_tokens'] = int(self.limit)
+        body['chat_template_kwargs'] = {'enable_thinking': bool(self.think)}
         return url, headers, body
 
-    def ask(self, images, prompt, max_tokens):
+    def read(self, response):
+        return {**super().read(response), 'reasoning_chars': response.get('reasoning_chars')}
+
+    def ask(self, images, prompt, max_tokens, think=False):
         from PIL import Image
         part = lambda image: {'type': 'image_url', 'image_url': {
             'url': 'data:image/png;base64,'+base64.b64encode(png_bytes(image)).decode()}}
         last = images[-1]
         if self.scale > 1:
             last = last.resize((last.width*self.scale, last.height*self.scale), Image.BICUBIC)
-        self.earlier, self.limit = [part(image) for image in images[:-1]], max_tokens
+        self.earlier, self.limit, self.think = [part(image) for image in images[:-1]], max_tokens, think
         try:
             return {**self.generate(last, prompt, max_tokens), 'images': len(images)}
         finally:
-            self.earlier, self.limit = [], None
+            self.earlier, self.limit, self.think = [], None, False
 
 
 # ---- the commander -----------------------------------------------------------------------------------------
@@ -174,8 +179,10 @@ class QwenCommander:
     """See the module text. ``frames`` 1 and no ``watch_template``: turn by turn; otherwise the streaming cell."""
     needs_image = True
 
-    def __init__(self, backend, limits, template, watch_template=None, max_tokens=400, watch_tokens=40, frames=1):
+    def __init__(self, backend, limits, template, watch_template=None, max_tokens=400, watch_tokens=40, frames=1,
+                 think=False):
         self.backend, self.limits, self.template, self.watch_template = backend, limits, template, watch_template
+        self.think = bool(think)        # decisions only; a look never thinks (it has to be short)
         self.max_tokens, self.watch_tokens, self.frames = int(max_tokens), int(watch_tokens), int(frames)
         self.measurements, self.measures_used, self.in_row, self.model_calls = [], 0, 0, 0
         self.box = None
@@ -230,7 +237,7 @@ class QwenCommander:
         while True:
             prompt = fill(self.template, self.shown(observation, camera, frames), error)
             begin = time.perf_counter()
-            reply = self.backend.ask(images, prompt, self.max_tokens)
+            reply = self.backend.ask(images, prompt, self.max_tokens, self.think)
             call = self.model_calls
             self.model_calls += 1
             raw = reply.get('text', '')
@@ -242,7 +249,8 @@ class QwenCommander:
             record['prompt_chars'] = len(prompt)
             row = {'model_call': call, 'time_s': observation['time_s'], 'capture': path.name, 'raw': raw, 'note_box': box,
                    'images': len(images), 'latency_s': reply.get('latency_s'), 'input_tokens': reply.get('input_tokens'),
-                   'output_tokens': reply.get('output_tokens'), 'infra_failure': reply.get('infra_failure'),
+                   'output_tokens': reply.get('output_tokens'), 'reasoning_chars': reply.get('reasoning_chars'),
+                   'infra_failure': reply.get('infra_failure'),
                    'error_summary': reply.get('error_summary'), 'wall_s': time.perf_counter()-begin}
             vision = {'model_call': call, 'measured_before': measured, 'note_box': box}
             if reply.get('infra_failure'):
@@ -311,18 +319,24 @@ class StreamCheck:
     """No model: the fixed script drives and ``watch`` stops what ``stops`` names ([type, k, n]: the n-th look, from 1,
     of the k-th command of that type). The step of a stopped command is issued again, from where the robot then is.
     ``prelude``: commands issued first, each once whether stopped or not (walks and turns long enough to be stopped in
-    the middle of a step, which the pick's own short walk is not)."""
+    the middle of a step, which the pick's own short walk is not); after them the robot is turned back to the heading
+    it started with (the script's grasp assumes it), then the script takes over."""
     needs_image = False
 
     def __init__(self, reference, stops, prelude=()):
         self.reference, self.stops = reference, {(str(kind), int(k), int(n)) for kind, k, n in stops}
-        self.prelude, self.scripted = list(prelude), False
+        self.prelude, self.scripted, self.heading = list(prelude), False, None
         self.looks, self.order, self.counts = {}, {}, {}
 
     def next(self, observation, image=None, error=None):
+        if self.heading is None:
+            self.heading = observation['robot']['heading_deg']
         if self.prelude:
             command = validate(self.prelude.pop(0), None, observation['robot']['pelvis'])
             return {'source': 'prelude', 'raw': None, 'command': command, 'error': None}
+        off = (self.heading-observation['robot']['heading_deg']+180) % 360-180
+        if not self.scripted and abs(off) >= 2:       # the stopped turns left the robot turned: face as at the start
+            return {'source': 'prelude', 'raw': None, 'command': {'type': 'turn', 'left_deg': round(off, 1)}, 'error': None}
         last = observation.get('last_command') or {}
         if self.scripted and last.get('status') == 'interrupted':
             self.reference.script.index -= 1
@@ -351,12 +365,12 @@ def make_commander(spec, config, make, task):
     # the limits the prompt states (3-10's model cell: a walk up to 1.9 m, the pelvis up to 0.79 m)
     limits = {**config.get('limits', {}), **commanders['codex_gpt'].get('limits', {})}
     backend = FramesBackend(config[spec['model']])
-    tokens = int(spec.get('max_tokens', 400))
+    tokens, think = int(spec.get('max_tokens', 400)), bool(spec.get('think'))
     if spec['arm'] == 'turn':
-        return QwenCommander(backend, limits, turn_template(frozen), max_tokens=tokens)
+        return QwenCommander(backend, limits, turn_template(frozen), max_tokens=tokens, think=think)
     if spec['arm'] == 'stream':
         return QwenCommander(backend, limits, stream_template(frozen), WATCH, tokens, int(spec.get('watch_tokens', 40)),
-                             int(spec['stream'].get('frames', 3)))
+                             int(spec['stream'].get('frames', 3)), think)
     raise ValueError(spec['arm'])
 
 

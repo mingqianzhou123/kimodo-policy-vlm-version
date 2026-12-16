@@ -52,6 +52,9 @@ def test_configuration_builds_every_arm(monkeypatch):
     assert same(commanders['qwen_turn']) == same(commanders['qwen_stream'])     # one model, one endpoint, one planner
     turn = stream_qwen.make_commander(commanders['qwen_turn'], CONFIG, None, 'simple_xmove_pick')
     stream = stream_qwen.make_commander(commanders['qwen_stream'], CONFIG, None, 'simple_xmove_pick')
+    assert same(commanders['qwen_turn_think']) == same(commanders['qwen_stream_think'])
+    thinking = stream_qwen.make_commander(commanders['qwen_stream_think'], CONFIG, None, 'simple_xmove_pick')
+    assert (thinking.think, thinking.max_tokens, thinking.watch_tokens, turn.think) == (True, 2048, 40, False)
     assert (turn.frames, turn.watch_template) == (1, None) and (stream.frames, stream.watch_tokens) == (3, 40)
     assert turn.limits['walk_max_m'] == 1.9 and turn.backend.scale == 2 and turn.backend is not stream.backend
     with pytest.raises(ValueError):
@@ -216,8 +219,8 @@ class FakeBackend:
     def __init__(self, replies):
         self.replies, self.asked = list(replies), []
 
-    def ask(self, images, prompt, max_tokens):
-        self.asked.append((images, prompt, max_tokens))
+    def ask(self, images, prompt, max_tokens, think=False):
+        self.asked.append((images, prompt, max_tokens, think))
         return {'text': self.replies.pop(0), 'latency_s': .1, 'input_tokens': 10, 'output_tokens': 5}
 
 
@@ -265,7 +268,7 @@ def test_a_measure_request_in_thousandths_gives_the_world_point(tmp_path):
     image = capture(c.loop, 0, 0.)
     record = c.next(observation(0.), image)
     assert record['command']['type'] == 'walk' and record['error'] is None and c.box == [2.0, .1, .9]
-    assert [len(images) for images, _, _ in backend.asked] == [1, 1] and backend.asked[0][2] == 400
+    assert [len(asked[0]) for asked in backend.asked] == [1, 1] and backend.asked[0][2:] == (400, False)
     first, second = backend.asked[0][1], backend.asked[1][1]
     assert '9.123' not in first and 'cracker_box' not in first.split('OBSERVATION')[1] and '"frames"' not in first
     shown = json.loads(second.split('no object positions are given)\n')[1].split('\n')[0])
@@ -299,7 +302,7 @@ def test_the_streaming_cell_shows_the_last_frames_and_reads_a_look(tmp_path):
     capture(c.loop, 0, 0.)
     image = capture(c.loop, 1, 1.)
     look = c.watch(observation(1.), image, running)
-    assert (look['stop'], look['valid'], look['images']) == (False, True, 2) and backend.asked[0][2] == 40
+    assert (look['stop'], look['valid'], look['images']) == (False, True, 2) and backend.asked[0][2:] == (40, False)
     prompt = backend.asked[0][1]
     assert '"frames": [{"image": 1, "time_s": 0.0}, {"image": 2, "time_s": 1.0}]' in prompt and '"forward_m": 0.6' in prompt
     assert '9.123' not in prompt and '{' + 'running}' not in prompt and 'move forward to pick up the cracker box' in prompt
@@ -331,15 +334,24 @@ def test_the_backend_sends_every_image_and_enlarges_the_last(tmp_path):
     content = body['messages'][0]['content']
     assert [part['type'] for part in content] == ['image_url']*3+['text'] and content[3]['text'] == 'question'
     assert body['max_tokens'] == 40 and body['temperature'] == 0 and body['model'] == 'Qwen/Qwen3.8-27B'
+    assert body['chat_template_kwargs'] == {'enable_thinking': False}
     sizes = [Image.open(io.BytesIO(base64.b64decode(part['image_url']['url'].split(',', 1)[1]))).size for part in content[:3]]
     assert sizes == [SIZE, SIZE, (1280, 720)]
-    backend.ask(frames[-1:], 'again', 400)
-    assert len(sent[1]['messages'][0]['content']) == 2 and sent[1]['max_tokens'] == 400 and backend.earlier == []
+    backend.ask(frames[-1:], 'again', 2048, think=True)
+    assert len(sent[1]['messages'][0]['content']) == 2 and sent[1]['max_tokens'] == 2048 and backend.earlier == []
+    assert sent[1]['chat_template_kwargs'] == {'enable_thinking': True} and not backend.think
     # the server reads them back in order
     import qwen_serve
     text, images = qwen_serve.parts_of(content)
     assert text == 'question' and [i.size for i in images] == sizes and images[0].getpixel((0, 0)) == (10, 10, 10)
     assert qwen_serve.parts_of('plain') == ('plain', [])
+    assert qwen_serve.split_thinking('<think>the box {"x": 1} is left</think>\n\n{"type": "done"}', True) == \
+        ('\n\n{"type": "done"}', 'the box {"x": 1} is left')
+    assert qwen_serve.split_thinking('<think>cut off while thin', True) == ('', '<think>cut off while thin')
+    assert qwen_serve.split_thinking('{"type": "done"}', False) == ('{"type": "done"}', '')
+
+
+ROBOT = {'robot': {'pelvis': [0., 0., .75], 'heading_deg': 0.}}
 
 
 # ---- the no-model check ------------------------------------------------------------------------------------
@@ -357,21 +369,29 @@ def test_stream_check_stops_what_the_schedule_names_and_issues_the_step_again():
     run = lambda index, kind: check.watch({}, None, {'index': index, 'command': {'type': kind}})['stop']
     assert [run(0, 'walk'), run(0, 'walk'), run(1, 'walk'), run(2, 'hand_pose'), run(3, 'hand_pose'), run(3, 'hand_pose')] == \
         [True, False, False, True, False, False]
-    check.next({'last_command': None})
-    check.next({'last_command': {'status': 'interrupted'}})
+    check.next({**ROBOT, 'last_command': None})
+    check.next({**ROBOT, 'last_command': {'status': 'interrupted'}})
     assert Reference.script.index == 1                                           # the stopped step again
-    check.next({'last_command': {'status': 'completed'}})
+    check.next({**ROBOT, 'last_command': {'status': 'completed'}})
     assert Reference.script.index == 2
     # a prelude is issued first, each command once even when it was stopped
     spec = CONFIG['commanders']['stream_check_walks']
     walks = StreamCheck(Reference(), spec['stops'], spec['prelude'])
-    robot = {'robot': {'pelvis': [0., 0., .75]}}
+    robot = ROBOT
     first = walks.next({**robot, 'last_command': None})
     assert first['command'] == {'type': 'walk', 'forward_m': -.6, 'left_m': 0.} and first['error'] is None
     kinds = [walks.next({**robot, 'last_command': {'status': 'interrupted'}})['command']['type'] for _ in range(4)]
     assert kinds == ['walk', 'turn', 'turn', 'walk'] and Reference.script.index == 2
     walks.next({**robot, 'last_command': {'status': 'interrupted'}})                # the pick's first step, not repeated
     assert Reference.script.index == 3
+    # the stopped turns left it turned: one turn back to the starting heading before the script
+    turned = StreamCheck(Reference(), [], [{'type': 'turn', 'left_deg': 60}])
+    at = lambda heading: {'robot': {'pelvis': [0., 0., .75], 'heading_deg': heading}, 'last_command': {'status': 'interrupted'}}
+    assert turned.next(at(10.))['command']['type'] == 'turn'
+    assert turned.next(at(37.5))['command'] == {'type': 'turn', 'left_deg': -27.5}
+    index = Reference.script.index
+    turned.next(at(10.4))
+    assert Reference.script.index == index+1
 
 
 # ---- the reader ----------------------------------------------------------------------------------------------

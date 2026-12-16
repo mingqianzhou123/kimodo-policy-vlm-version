@@ -21,6 +21,17 @@
    "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
    "_about": "Cell B: cell A plus the streaming harness: a look every 1.0 s of simulated time while a command runs (continue or stop), and the last 3 captures in every call."
   },
+  "qwen_turn_think": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "turn", "model": "qwen_local", "max_tokens": 2048, "think": true,
+   "planner": {"name": "hitch"},
+   "_about": "qwen_turn with the model's thinking on for decisions (its default mode), at most 2048 new tokens, thinking included."
+  },
+  "qwen_stream_think": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "stream", "model": "qwen_local", "max_tokens": 2048, "think": true, "watch_tokens": 40,
+   "planner": {"name": "hitch"},
+   "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
+   "_about": "qwen_stream with thinking on for decisions; a look stays a short answer without thinking."
+  },
   "stream_check": {
    "kind": "ladder", "file": "stream_qwen.py", "arm": "check", "reference": "scripted_pick",
    "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
