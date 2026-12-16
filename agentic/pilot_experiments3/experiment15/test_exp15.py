@@ -362,3 +362,40 @@ def test_stream_check_stops_what_the_schedule_names_and_issues_the_step_again():
     assert Reference.script.index == 1                                           # the stopped step again
     check.next({'last_command': {'status': 'completed'}})
     assert Reference.script.index == 2
+
+
+# ---- the reader ----------------------------------------------------------------------------------------------
+def test_the_reader_counts_successes_stages_looks_and_stops(tmp_path):
+    import exp15_read
+
+    def run(name, success_step, lift5, closes_at, note, looks):
+        folder = tmp_path/name
+        (folder/'loop').mkdir(parents=True)
+        steps = []
+        for i in range(1, 1001):
+            x = min(.02*i, 1.)                                    # the pelvis walks 1 m toward a box 1.4 m ahead
+            steps.append({'step': i, 'root': [x, 0, .75, 1, 0, 0, 0], 'box': [1.4, 0, .9+(.1 if lift5 and i >= lift5 else 0)],
+                          'wrists': [[x+.3, .2, .9], [x+.3, 0, .9]], 'hands': [0, 1. if closes_at and i >= closes_at else 0.]})
+        (folder/'bridge-steps.jsonl').write_text('\n'.join(json.dumps(s) for s in steps))
+        (folder/'bridge-summary.json').write_text(json.dumps({
+            'success_step': success_step, 'lift_5cm_step': lift5, 'max_box_lift_m': .1 if lift5 else 0., 'fell': False,
+            'fall_step': None, 'steps': 1000, 'loop_summary': {'end_reason': 'commander_done'}}))
+        (folder/'loop'/'vision.jsonl').write_text('\n'.join(json.dumps(v) for v in [
+            {'time_s': 0., 'kind': 'measure', 'note_box': None, 'latency_s': 2.},
+            {'time_s': 0., 'kind': 'command', 'note_box': note, 'latency_s': 4.}]))
+        (folder/'loop'/'commands.jsonl').write_text('\n'.join(json.dumps(c) for c in [
+            {'kind': 'start', 'type': 'walk'}, {'kind': 'end', 'type': 'walk', 'status': 'interrupted' if looks else 'completed'}]))
+        if looks:
+            (folder/'loop'/'watch.jsonl').write_text('\n'.join(json.dumps(k) for k in looks))
+    look = lambda stop: {'running': {'running_s': 1., 'command': {'type': 'walk'}}, 'stop': stop, 'valid': True, 'latency_s': 1.,
+                         'reason': 'table ahead' if stop else None, 'halt': {'how': 'both_feet_down'} if stop else None}
+    run('dr-level-0-0', 500, 450, 400, [1.42, 0., .93], [look(False), look(True)])
+    run('dr-level-0-1', 900, 850, 800, [1.9, 0., .9], [])         # succeeds only after the 800-step limit
+    run('dr-level-hard-0', None, None, None, None, [])
+    out = exp15_read.cell(tmp_path, 800)
+    assert (out['episodes'], out['success'], out['success_at_run_limit']) == (3, 1, 2)
+    assert out['success_by_level'] == {'dr-level-0': '1/2', 'dr-level-hard': '0/1'}
+    assert out['stages'] == {'estimate_ok': 1, 'near': 3, 'closed_near': 2, 'lift5': 1}
+    assert (out['looks'], out['stops'], out['stops_by_type'], out['stops_how']) == (2, 1, {'walk': 1}, {'both_feet_down': 1})
+    assert out['calls'] == 6 and out['call_kinds'] == {'measure': 3, 'command': 3} and out['latency_s_median'] == 3.
+    assert out['command_statuses'] == {'interrupted': 1, 'completed': 2} and out['stop_reasons'] == ['table ahead']
