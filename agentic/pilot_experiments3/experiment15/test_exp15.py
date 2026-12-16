@@ -440,7 +440,7 @@ def test_the_reader_counts_successes_stages_looks_and_stops(tmp_path):
             {'kind': 'start', 'type': 'walk'}, {'kind': 'end', 'type': 'walk', 'status': 'interrupted' if looks else 'completed'}]))
         if looks:
             (folder/'loop'/'watch.jsonl').write_text('\n'.join(json.dumps(k) for k in looks))
-    look = lambda stop: {'running': {'running_s': 1., 'command': {'type': 'walk'}}, 'stop': stop, 'valid': True, 'latency_s': 1.,
+    look = lambda stop: {'running': {'running_s': 1., 'command': {'type': 'walk'}}, 'stop': stop, 'valid': True, 'latency_s': 1., 'time': 1.,
                          'reason': 'table ahead' if stop else None, 'halt': {'how': 'both_feet_down'} if stop else None}
     run('dr-level-0-0', 500, 450, 400, [1.42, 0., .93], [look(False), look(True)])
     run('dr-level-0-1', 900, 850, 800, [1.9, 0., .9], [])         # succeeds only after the 800-step limit
@@ -452,3 +452,7 @@ def test_the_reader_counts_successes_stages_looks_and_stops(tmp_path):
     assert (out['looks'], out['stops'], out['stops_by_type'], out['stops_how']) == (2, 1, {'walk': 1}, {'both_feet_down': 1})
     assert out['calls'] == 6 and out['call_kinds'] == {'measure': 3, 'command': 3} and out['latency_s_median'] == 3.
     assert out['command_statuses'] == {'interrupted': 1, 'completed': 2} and out['stop_reasons'] == ['table ahead']
+    gap = out['pelvis_to_box_m']
+    assert gap['start'][1] == pytest.approx(1.38) and gap['min'][1] == gap['end'][1] == pytest.approx(.4)
+    assert gap['at_stops'] == [pytest.approx(.4)]*3                # the stop at 1.0 s: step 50, the pelvis 1 m along
+    assert (out['box_pushed_over_5cm'], out['episodes_with_a_box_estimate']) == (2, 2)

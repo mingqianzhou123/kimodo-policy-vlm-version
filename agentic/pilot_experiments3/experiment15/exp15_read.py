@@ -49,12 +49,21 @@ def episode(run, limit):
         closed_near |= any(np.linalg.norm(wrists[i, side]-box[i]) <= .15 for i in on)
     success, lift5 = summary['success_step'], summary['lift_5cm_step']
     loop = summary.get('loop_summary') or {}
+    # Over the whole run, not only up to the limit: how far the pelvis was from the box (horizontal) and how far the
+    # box was pushed from where it started.
+    whole = rows(run/'bridge-steps.jsonl')
+    gap = np.linalg.norm(np.array([s['root'][:2] for s in whole])-np.array([s['box'][:2] for s in whole]), axis=1)
+    pushed = np.linalg.norm(np.array([s['box'] for s in whole])-np.array(whole[0]['box']), axis=1)
+    meta = run/'loop'/'meta.json'
+    start = json.loads(meta.read_text()).get('start_time', 0.) if meta.is_file() else 0.
+    gap_at = lambda k: float(gap[min(len(gap)-1, max(0, int(round((k['time']-start)*50))-1))]) if 'time' in k else None
     return {
         'name': run.name, 'level': next((lv for lv in LEVELS if run.name.startswith(lv)), 'dev'),
         'success': success is not None and success <= limit, 'success_any': success is not None, 'success_step': success,
         'fell': summary['fell'] and summary['fall_step'] <= limit, 'max_lift_m': summary['max_box_lift_m'],
         'estimate_ok': bool(estimates) and min(estimates) <= .10, 'estimate_best_m': min(estimates) if estimates else None,
         'near': float(np.linalg.norm(root[:, :2]-box[:, :2], axis=1).min()) <= .6,
+        'gap': {'start': float(gap[0]), 'min': float(gap.min()), 'end': float(gap[-1])}, 'box_pushed_m': float(pushed.max()),
         'closed_near': bool(closed_near), 'lift5': lift5 is not None and lift5 <= limit,
         'end': loop.get('end_reason') or 'step_limit', 'steps': summary['steps'],
         'calls': len(rows(run/'loop'/'vision.jsonl')), 'kinds': Counter(v['kind'] for v in rows(run/'loop'/'vision.jsonl')),
@@ -63,7 +72,7 @@ def episode(run, limit):
         'looks': len(looks), 'look_invalid': sum(1 for k in looks if not k.get('valid', True)),
         'look_latency': [k['latency_s'] for k in looks if k.get('latency_s')],
         'stops': [{'type': k['running']['command']['type'], 'reason': k.get('reason'), 'how': (k.get('halt') or {}).get('how'),
-                   'at_s': round(k['running']['running_s'], 2)} for k in looks if k.get('stop')]}
+                   'at_s': round(k['running']['running_s'], 2), 'gap_m': gap_at(k)} for k in looks if k.get('stop')]}
 
 
 def cell(root, limit):
@@ -75,6 +84,8 @@ def cell(root, limit):
     latency = sum((e['latency'] for e in eps), [])
     look_latency = sum((e['look_latency'] for e in eps), [])
     stops = sum((e['stops'] for e in eps), [])
+    spread = lambda xs: [round(float(q), 3) for q in np.percentile(xs, [10, 50, 90])] if len(xs) else None
+    best = [e['estimate_best_m'] for e in eps if e['estimate_best_m'] is not None]
     return {
         'cell': str(root), 'episodes': len(eps), 'limit': limit,
         'success': count('success'), 'success_at_run_limit': count('success_any'),
@@ -89,7 +100,12 @@ def cell(root, limit):
         'look_latency_s_median': float(np.median(look_latency)) if look_latency else None,
         'stops': len(stops), 'stops_by_type': dict(Counter(s['type'] for s in stops)),
         'stops_how': dict(Counter(s['how'] for s in stops)), 'episodes_with_a_stop': sum(1 for e in eps if e['stops']),
-        'stop_reasons': [s['reason'] for s in stops][:40],
+        'stop_reasons': [s['reason'] for s in stops],
+        # the 10th, 50th and 90th percentile over episodes (over stops for at_stops), metres
+        'pelvis_to_box_m': {**{k: spread([e['gap'][k] for e in eps]) for k in ('start', 'min', 'end')},
+                            'at_stops': spread([s['gap_m'] for s in stops if s['gap_m'] is not None])},
+        'box_pushed_over_5cm': sum(1 for e in eps if e['box_pushed_m'] > .05),
+        'episodes_with_a_box_estimate': len(best), 'estimate_best_m': spread(best),
         'successes': [f"{e['name']}@{e['success_step']}" for e in eps if e['success_any']],
         'per_episode': [{k: e[k] for k in ('name', 'success', 'estimate_ok', 'estimate_best_m', 'near', 'closed_near', 'lift5',
                                            'max_lift_m', 'end', 'calls', 'looks')} | {'stops': len(e['stops'])} for e in eps]}
