@@ -158,7 +158,18 @@ class FramesBackend(LocalOpenAIBackend):
         return url, headers, body
 
     def read(self, response):
-        return {**super().read(response), 'reasoning_chars': response.get('reasoning_chars')}
+        # qwen_serve.py answers without the thinking (and its length as reasoning_chars); vLLM leaves it in the text
+        # (or, with a reasoning parser, in reasoning_content): the answer is what follows the last </think>, and a
+        # reply cut off inside its thinking is an empty answer.
+        out = super().read(response)
+        text, message = out['text'], response['choices'][0]['message']
+        reasoning = response.get('reasoning_chars') or len(message.get('reasoning_content') or '')
+        if '</think>' in text:
+            thought, text = text.rsplit('</think>', 1)
+            reasoning += len(thought)
+        elif '<think>' in text:
+            reasoning, text = reasoning+len(text), ''
+        return {**out, 'text': text.strip(), 'reasoning_chars': reasoning}
 
     def ask(self, images, prompt, max_tokens, think=False):
         from PIL import Image

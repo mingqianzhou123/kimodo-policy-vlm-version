@@ -54,7 +54,7 @@ def test_configuration_builds_every_arm(monkeypatch):
     stream = stream_qwen.make_commander(commanders['qwen_stream'], CONFIG, None, 'simple_xmove_pick')
     assert same(commanders['qwen_turn_think']) == same(commanders['qwen_stream_think'])
     thinking = stream_qwen.make_commander(commanders['qwen_stream_think'], CONFIG, None, 'simple_xmove_pick')
-    assert (thinking.think, thinking.max_tokens, thinking.watch_tokens, turn.think) == (True, 2048, 40, False)
+    assert (thinking.think, thinking.max_tokens, thinking.watch_tokens, turn.think) == (True, 4096, 40, False)
     assert (turn.frames, turn.watch_template) == (1, None) and (stream.frames, stream.watch_tokens) == (3, 40)
     assert turn.limits['walk_max_m'] == 1.9 and turn.backend.scale == 2 and turn.backend is not stream.backend
     with pytest.raises(ValueError):
@@ -337,6 +337,13 @@ def test_the_backend_sends_every_image_and_enlarges_the_last(tmp_path):
     assert body['chat_template_kwargs'] == {'enable_thinking': False}
     sizes = [Image.open(io.BytesIO(base64.b64decode(part['image_url']['url'].split(',', 1)[1]))).size for part in content[:3]]
     assert sizes == [SIZE, SIZE, (1280, 720)]
+    replies = iter(['<think>the box {"type": "walk"} is ahead</think>\n\n{"type": "done"}', '<think>cut off while thin'])
+    backend.post = lambda url, headers, body, timeout: (200, {'choices': [{'message': {'content': next(replies)}}], 'usage': {}})
+    thought = backend.ask(frames[-1:], 'q', 4096, think=True)
+    assert (thought['text'], thought['reasoning_chars']) == ('{"type": "done"}', 40)
+    assert backend.ask(frames[-1:], 'q', 4096, think=True)['text'] == ''
+    backend.post = post
+    del sent[1:]
     backend.ask(frames[-1:], 'again', 2048, think=True)
     assert len(sent[1]['messages'][0]['content']) == 2 and sent[1]['max_tokens'] == 2048 and backend.earlier == []
     assert sent[1]['chat_template_kwargs'] == {'enable_thinking': True} and not backend.think
