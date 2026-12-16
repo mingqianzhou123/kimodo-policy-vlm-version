@@ -95,12 +95,56 @@ def cell(root, limit):
                                            'max_lift_m', 'end', 'calls', 'looks')} | {'stops': len(e['stops'])} for e in eps]}
 
 
+def trace(run, width=260):
+    """One episode in order: every model call (reply cut to ``width``; for a measure the points beside the true box
+    centre), every command's end and every look."""
+    run = Path(run)
+    steps = rows(run/'bridge-steps.jsonl')
+    box_at = lambda t: steps[min(len(steps)-1, max(0, int(round(t*50))-1))]['box'] if steps else None
+    events = []
+    for v in rows(run/'loop'/'vision.jsonl'):
+        text = f"call {v['model_call']} {v['kind']} {v.get('latency_s') and round(v['latency_s'], 1)}s in {v.get('input_tokens')} out {v.get('output_tokens')}: {str(v['raw'])[:width]!r}"
+        if v['kind'] == 'measure':
+            text += f"\n      box truth {box_at(v['time_s'])} measured {[(r['pixel'], r['point']) for r in v['results']]}"
+        if v.get('error'):
+            text += f"\n      refused: {str(v['error'])[:width]}"
+        events.append((v['time_s'], 0, text))
+    for c in rows(run/'loop'/'commands.jsonl'):
+        if c['kind'] == 'end':
+            err = {k: round(x, 3) for k, x in (c.get('measured_error') or {}).items()}
+            events.append((c['time']-(c['duration_s'] or 0), 1, f"command {c['index']} {c['type']} {c['status']} {round(c['duration_s'], 2)}s "
+                           f"{err} {(c.get('stopped') or {}).get('how') or ''} {str(c.get('error') or '')[:width]}"))
+    start = None
+    meta = run/'loop'/'meta.json'
+    if meta.is_file():
+        start = json.loads(meta.read_text()).get('start_time')
+    for k in rows(run/'loop'/'watch.jsonl'):
+        events.append((k['time']-(start or 0), 2, f"look {k['check']} at {k['running']['command']['type']}+{round(k['running']['running_s'], 1)}s "
+                       f"{'STOP' if k['stop'] else 'continue'}{'' if k.get('valid', True) else ' (invalid reply)'} "
+                       f"{k.get('latency_s') and round(k['latency_s'], 1)}s in {k.get('input_tokens')}: {str(k.get('raw'))[:120]!r} {k.get('halt') or ''}"))
+    summary = run/'bridge-summary.json'
+    if summary.is_file():
+        j = json.loads(summary.read_text())
+        print({k: j.get(k) for k in ('success_step', 'lift_5cm_step', 'max_box_lift_m', 'fell', 'fall_step', 'min_pelvis_z_m',
+                                    'max_tilt_deg', 'steps', 'captures')}, (j.get('loop_summary') or {}).get('end_reason'))
+    else:
+        print('(still running: no bridge-summary.json)')
+    for t, _, text in sorted(events, key=lambda e: (e[0], e[1])):
+        print(f'{t:7.2f}  {text}')
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('roots', nargs='+')
+    p.add_argument('--trace', action='store_true', help='The roots are single episodes: print each in order')
     p.add_argument('--limit', type=int, default=800)
     p.add_argument('--episodes', action='store_true', help='Also print one line per episode')
     a = p.parse_args()
+    if a.trace:
+        for root in a.roots:
+            print('==', root)
+            trace(root)
+        return
     for root in a.roots:
         out = cell(root, a.limit)
         per = out.pop('per_episode')
