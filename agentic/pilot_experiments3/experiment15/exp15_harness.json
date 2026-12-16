@@ -27,6 +27,14 @@
    "stops": [["walk", 1, 1], ["hand_pose", 1, 1], ["hand_pose", 4, 1]],
    "_about": "No model (development check of the stop): 3-10's fixed pick script drives with ground truth (bridge --truth commander); the first walk is stopped at its first look, so are the first hand_pose (the pre-reach) and the fourth (the lift, after its two issues of the pre-reach and the reach); each stopped step is issued again from where the robot is."
   },
+  "stream_check_walks": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "check", "reference": "scripted_pick",
+   "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
+   "prelude": [{"type": "walk", "forward_m": -0.6, "left_m": 0.0}, {"type": "walk", "forward_m": 0.5, "left_m": 0.0},
+               {"type": "turn", "left_deg": 60}, {"type": "turn", "left_deg": -60}, {"type": "walk", "forward_m": 0.0, "left_m": 0.4}],
+   "stops": [["walk", 1, 2], ["walk", 2, 3], ["turn", 1, 2], ["turn", 2, 3], ["walk", 3, 2]],
+   "_about": "No model: walks and turns long enough to be stopped in the middle of stepping (0.6 m back stopped at its 2nd look, 0.5 m forward at its 3rd, a 60 degree turn at its 2nd, the turn back at its 3rd, a sidestep at its 2nd), then the fixed pick. Read: no fall, every later plan accepted, the pick still succeeds (run with a larger --max-steps)."
+  },
   "stream_check_none": {
    "kind": "ladder", "file": "stream_qwen.py", "arm": "check", "reference": "scripted_pick",
    "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},

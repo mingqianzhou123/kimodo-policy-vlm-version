@@ -362,6 +362,16 @@ def test_stream_check_stops_what_the_schedule_names_and_issues_the_step_again():
     assert Reference.script.index == 1                                           # the stopped step again
     check.next({'last_command': {'status': 'completed'}})
     assert Reference.script.index == 2
+    # a prelude is issued first, each command once even when it was stopped
+    spec = CONFIG['commanders']['stream_check_walks']
+    walks = StreamCheck(Reference(), spec['stops'], spec['prelude'])
+    robot = {'robot': {'pelvis': [0., 0., .75]}}
+    first = walks.next({**robot, 'last_command': None})
+    assert first['command'] == {'type': 'walk', 'forward_m': -.6, 'left_m': 0.} and first['error'] is None
+    kinds = [walks.next({**robot, 'last_command': {'status': 'interrupted'}})['command']['type'] for _ in range(4)]
+    assert kinds == ['walk', 'turn', 'turn', 'walk'] and Reference.script.index == 2
+    walks.next({**robot, 'last_command': {'status': 'interrupted'}})                # the pick's first step, not repeated
+    assert Reference.script.index == 3
 
 
 # ---- the reader ----------------------------------------------------------------------------------------------

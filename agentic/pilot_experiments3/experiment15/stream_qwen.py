@@ -43,7 +43,7 @@ import exp10_codex  # noqa: E402  (puts experiment 5 on the path)
 from exp5_vision import (KEEP, MEASURE_BUDGET, MEASURE_IN_ROW, MEASURE_MAX_PIXELS, camera_of, measure,  # noqa: E402
                          note_box, vision_template)
 from kimodo_vla.agent.commander import fill  # noqa: E402
-from kimodo_vla.agent.commands import CommandError, extract_json, parse  # noqa: E402
+from kimodo_vla.agent.commands import CommandError, extract_json, parse, validate  # noqa: E402
 from kimodo_vla.vlm.backends import LocalOpenAIBackend, png_bytes  # noqa: E402
 
 UNITS = 1000.
@@ -309,17 +309,24 @@ class QwenCommander:
 
 class StreamCheck:
     """No model: the fixed script drives and ``watch`` stops what ``stops`` names ([type, k, n]: the n-th look, from 1,
-    of the k-th command of that type). The step of a stopped command is issued again, from where the robot then is."""
+    of the k-th command of that type). The step of a stopped command is issued again, from where the robot then is.
+    ``prelude``: commands issued first, each once whether stopped or not (walks and turns long enough to be stopped in
+    the middle of a step, which the pick's own short walk is not)."""
     needs_image = False
 
-    def __init__(self, reference, stops):
+    def __init__(self, reference, stops, prelude=()):
         self.reference, self.stops = reference, {(str(kind), int(k), int(n)) for kind, k, n in stops}
+        self.prelude, self.scripted = list(prelude), False
         self.looks, self.order, self.counts = {}, {}, {}
 
     def next(self, observation, image=None, error=None):
+        if self.prelude:
+            command = validate(self.prelude.pop(0), None, observation['robot']['pelvis'])
+            return {'source': 'prelude', 'raw': None, 'command': command, 'error': None}
         last = observation.get('last_command') or {}
-        if last.get('status') == 'interrupted':
+        if self.scripted and last.get('status') == 'interrupted':
             self.reference.script.index -= 1
+        self.scripted = True
         return self.reference.next(observation, image, error)
 
     def watch(self, observation, image, running):
@@ -339,7 +346,7 @@ def make_commander(spec, config, make, task):
         raise ValueError(f'built for simple_xmove_pick, not {task}')
     commanders = config['commanders']
     if spec['arm'] == 'check':
-        return StreamCheck(make(commanders[spec['reference']]), spec.get('stops', []))
+        return StreamCheck(make(commanders[spec['reference']]), spec.get('stops', []), spec.get('prelude', []))
     frozen = exp10_codex.frozen_prompt(config)
     # the limits the prompt states (3-10's model cell: a walk up to 1.9 m, the pelvis up to 0.79 m)
     limits = {**config.get('limits', {}), **commanders['codex_gpt'].get('limits', {})}
