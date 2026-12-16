@@ -31,7 +31,8 @@ simulated time the reply asks the simulator for a capture and, at the next reque
 ``watch(observation, image, running)`` looks at it and answers ``{'stop': bool, ...}`` (logged in ``watch.jsonl``, with
 its own budget ``max_checks``). On a stop the planner's ``halt`` ends the command where the body can stop (a walk at
 its next row with both feet down), the command is logged as ``interrupted`` (so is ``last_command``), and the next
-decision follows as after any command. ``self.frames`` keeps the last captures (path, time) for a commander that
+decision follows as after any command (with ``tell_reason`` its ``last_command`` also carries the reason the commander
+gave for the stop). ``self.frames`` keeps the last captures (path, time) for a commander that
 shows the model more than the newest one. The simulator waits during a look as it does during a decision. Without
 ``stream`` nothing differs from before.
 
@@ -50,7 +51,7 @@ from .episode_log import EpisodeLog
 from .planner import end_states, hold_rows
 from .state import body_state, hands_closed
 
-STREAM = {'period_s': 1., 'max_checks': 60, 'frames': 3}
+STREAM = {'period_s': 1., 'max_checks': 60, 'frames': 3, 'tell_reason': False}
 BUDGETS = {'max_commands': 40, 'max_commander_calls': 60, 'max_refused_in_row': 3, 'max_episode_s': None,
            'start_hold_s': .6, 'capture_hold_steps': 5}
 # not in BUDGETS on purpose: with the tail off, the logged budgets stay exactly as before (experiment 4's runs)
@@ -191,6 +192,8 @@ class CommandLoopPolicy:
                      'measured_error': row['measured_error']}
         if a.get('stopped'):
             self.last['stopped_after_s'] = a['stopped']['time']-a['time']
+            if self.stream['tell_reason']:      # the commander's own reason for the stop, shown at its next decision
+                self.last['stopped_because'] = a['stopped']['reason']
         self.active = None
 
     # ---- streaming ----------------------------------------------------------------------

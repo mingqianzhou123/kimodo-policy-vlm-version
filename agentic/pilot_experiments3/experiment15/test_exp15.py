@@ -46,7 +46,7 @@ def test_prompt_files_match_and_differ_only_where_said():
 
 def test_configuration_builds_every_arm(monkeypatch):
     commanders = CONFIG['commanders']
-    assert commanders['qwen_stream']['stream'] == {'period_s': 1.0, 'max_checks': 60, 'frames': 3}
+    assert commanders['qwen_stream']['stream'] == {'period_s': 1.0, 'max_checks': 60, 'frames': 3}      # as run
     assert 'stream' not in commanders['qwen_turn']
     same = lambda spec: {k: v for k, v in spec.items() if k not in ('arm', 'stream', 'watch_tokens', '_about')}
     assert same(commanders['qwen_turn']) == same(commanders['qwen_stream'])     # one model, one endpoint, one planner
@@ -146,8 +146,24 @@ def test_a_stop_ends_the_command_and_the_next_decision_follows(tmp_path, monkeyp
     assert len([1 for _, r in commander.looks if r['index'] == 0]) == 1          # no look after the stop
     second = commander.seen[1][0]
     assert second['last_command']['status'] == 'interrupted' and second['last_command']['stopped_after_s'] == pytest.approx(1.)
+    assert 'stopped_because' not in second['last_command']
     assert second['time_s'] == pytest.approx(1.7 if keep else 1.1)     # cut at once: decided on the look's own capture
     assert [r['type'] for r in rows if r['kind'] == 'start'] == ['walk', 'hand']
+
+
+def test_the_reason_of_a_stop_reaches_the_next_decision_only_when_asked(tmp_path, monkeypatch):
+    commander = Watcher([{'type': 'walk', 'forward_m': .5}, {'type': 'hand', 'left': 'close'}], stop_at=[0])
+    drive(stream_policy(tmp_path, commander, LongPlanner(chunks=6), monkeypatch, tell_reason=True), vision=True)
+    assert commander.seen[1][0]['last_command']['stopped_because'] == 'test'
+    frozen = stream_qwen.exp10_codex.frozen_prompt(CONFIG)
+    plain, told = stream_qwen.stream_template(frozen), stream_qwen.stream_template(frozen, True)
+    assert told.replace(stream_qwen.REASON[1], stream_qwen.REASON[0]) == plain and 'stopped_because' not in plain
+    spec = CONFIG['commanders']
+    rest = lambda s: {k: v for k, v in s.items() if k not in ('stream', '_about')}
+    assert rest(spec['qwen_stream_reason']) == rest(spec['qwen_stream'])
+    assert spec['qwen_stream_reason']['stream'] == {**spec['qwen_stream']['stream'], 'tell_reason': True}
+    assert stream_qwen.make_commander(spec['qwen_stream_reason'], CONFIG, None, 'simple_xmove_pick').template == told
+    assert stream_qwen.make_commander(spec['qwen_stream'], CONFIG, None, 'simple_xmove_pick').template == plain
 
 
 def test_looks_have_their_own_budget_and_stream_needs_halt_and_watch(tmp_path, monkeypatch):

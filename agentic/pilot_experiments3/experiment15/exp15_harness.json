@@ -21,6 +21,12 @@
    "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3},
    "_about": "Cell B: cell A plus the streaming harness: a look every 1.0 s of simulated time while a command runs (continue or stop), and the last 3 captures in every call."
   },
+  "qwen_stream_reason": {
+   "kind": "ladder", "file": "stream_qwen.py", "arm": "stream", "model": "qwen_local", "max_tokens": 400, "watch_tokens": 40,
+   "planner": {"name": "hitch"},
+   "stream": {"period_s": 1.0, "max_checks": 60, "frames": 3, "tell_reason": true},
+   "_about": "Cell B2: qwen_stream, and the reason the model gave for a stop is shown to it at the next decision (last_command.stopped_because; one clause of the prompt says so)."
+  },
   "qwen_turn_think": {
    "kind": "ladder", "file": "stream_qwen.py", "arm": "turn", "model": "qwen_local", "max_tokens": 4096, "think": true,
    "planner": {"name": "hitch"},

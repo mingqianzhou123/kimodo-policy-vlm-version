@@ -19,6 +19,9 @@ model's measure requests, the box note). What differs from 3-10's Codex cell, in
     simulated time and ``watch`` asks the model, with a short prompt of its own, whether to let the command continue
     or to stop it; a stop ends the command early (the planner's ``halt``) and the next decision follows. A reply that
     is neither is counted as continue.
+  - ``stream.tell_reason`` (cell B2 only): the reason the model gave for a stop is shown to it at the next decision
+    (``last_command.stopped_because``) and the prompt says so; without it nothing of a look reaches the next decision
+    but "interrupted".
   - every call (decision or look) shows the model the last ``frames`` captures, oldest first, with their times; the
     last one is the current image and earlier ones are sent unenlarged. The prompt says so, and its sentence
     "executed whole" is replaced by what happens now.
@@ -60,6 +63,8 @@ WATCHED = ('- While a command is being carried out you are shown the camera abou
            'short question, whether to let it continue or to stop it. A command you stop ends early (a walk at its next '
            'moment with both feet on the ground, anything else at once); last_command then says "interrupted" and you '
            'choose the next command. The simulator is paused while you think.')
+REASON = ('last_command then says "interrupted" and you', 'last_command then says "interrupted", with the reason you gave '
+          '(stopped_because), and you')
 FRAMES = ('- You get the last images of the camera, oldest first; "frames" in the observation gives the time (time_s) of '
           'each. The last image is the current one: the "camera" block, the pixels you name and the measurements refer '
           'to it only.')
@@ -100,8 +105,10 @@ def turn_template(frozen):
     return out
 
 
-def stream_template(frozen):
+def stream_template(frozen, tell_reason=False):
     out = replace_once(turn_template(frozen), WHOLE, WATCHED)
+    if tell_reason:
+        out = replace_once(out, *REASON)
     return replace_once(out, PIXELS[1], PIXELS[1]+'\n'+FRAMES)
 
 
@@ -380,13 +387,16 @@ def make_commander(spec, config, make, task):
     if spec['arm'] == 'turn':
         return QwenCommander(backend, limits, turn_template(frozen), max_tokens=tokens, think=think)
     if spec['arm'] == 'stream':
-        return QwenCommander(backend, limits, stream_template(frozen), WATCH, tokens, int(spec.get('watch_tokens', 40)),
+        return QwenCommander(backend, limits, stream_template(frozen, bool(spec['stream'].get('tell_reason'))), WATCH,
+                             tokens, int(spec.get('watch_tokens', 40)),
                              int(spec['stream'].get('frames', 3)), think)
     raise ValueError(spec['arm'])
 
 
 PROMPT_FILES = {'qwen-turn-prompt.txt': ('the decision prompt of cell A (qwen_turn)', turn_template),
                 'qwen-stream-prompt.txt': ('the decision prompt of cell B (qwen_stream)', stream_template),
+                'qwen-stream-reason-prompt.txt': ('the decision prompt of cell B2 (qwen_stream_reason)',
+                                                  lambda frozen: stream_template(frozen, True)),
                 'watch-prompt.txt': ('the prompt of a look while a command runs (cell B)', lambda frozen: WATCH)}
 
 
