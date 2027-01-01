@@ -14,6 +14,8 @@ from arena.grasp_scene import split_forces
 
 KEY = 'object_l'
 SENSOR = 'hammer_contact'
+BAR_SENSOR = 'bar_contact'
+BAR = '/Room/Lab/Cube'   # DoubleDesk's floor bar between the tables (x -5.63..0.57, y -1.57..-1.47, 8 cm high)
 CONFIG = Path(__file__).resolve().parents[1] / 'configs/hammer-grasp.json'
 
 
@@ -46,6 +48,15 @@ def install_hammer_scene():
             update_period=0., history_length=1, track_air_time=False, debug_vis=False,
             filter_prim_paths_expr=[pattern(bodies[n]) for n in names]))
         scene.hammer_filter_bodies = names
+        # reading only: each robot body's contact with the floor bar (experiment 6: carrying, a foot caught on it)
+        bar = {'path': root + BAR, 'found': stage.GetPrimAtPath(root + BAR).IsValid()}
+        if bar['found']:
+            try:
+                scene._sensors[BAR_SENSOR] = ContactSensor(ContactSensorCfg(prim_path=pattern(root + '/Robot/.*'),
+                    update_period=0., history_length=1, track_air_time=False, debug_vis=False,
+                    filter_prim_paths_expr=[pattern(root + BAR)]))
+            except Exception as error:   # the reading is missing then; the episode runs as before
+                bar['error'] = f'{type(error).__name__}: {error}'
         cache = UsdGeom.BBoxCache(Usd.TimeCode.Default(), [UsdGeom.Tokens.default_, UsdGeom.Tokens.render, UsdGeom.Tokens.proxy])
         bound = lambda prim: cache.ComputeWorldBound(prim).ComputeAlignedRange()
         body = reporters[0]
@@ -64,7 +75,7 @@ def install_hammer_scene():
         (run / 'hammer-scene.json').write_text(json.dumps({
             'hammer_body': str(body.GetPath()), 'hammer_local_bounds': [list(local.GetMin()), list(local.GetMax())],
             'hammer_spawn_aabb': [list(spawn.GetMin()), list(spawn.GetMax())], 'filter_bodies': names,
-            'colliders_near_hammer': colliders,
+            'colliders_near_hammer': colliders, 'bar_sensor': bar,
             'note': 'AABBs are at spawn, before the per-episode object reset moves the hammer'}, indent=2))
 
     InteractiveScene.__init__ = init
@@ -78,6 +89,15 @@ def read_contact(env):
         raise RuntimeError('Hammer contact sensor has no filtered force matrix')
     return split_forces(sensor.data.net_forces_w[0, 0].detach().cpu().numpy(),
                         matrix[0, 0].detach().cpu().numpy(), env.scene.hammer_filter_bodies)
+
+
+def read_bar(env):
+    """{robot body: contact force with the floor bar, N} for bodies touching it; None without the sensor."""
+    sensor = env.scene.sensors.get(BAR_SENSOR)
+    if sensor is None or sensor.data.force_matrix_w is None:
+        return None
+    force = np.linalg.norm(sensor.data.force_matrix_w[0].detach().cpu().numpy(), axis=-1).sum(axis=-1)
+    return {name: round(float(f), 2) for name, f in zip(sensor.body_names, force) if f > .5}
 
 
 def table_rect(run):

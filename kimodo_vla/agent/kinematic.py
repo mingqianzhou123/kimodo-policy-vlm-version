@@ -71,6 +71,10 @@ SETTINGS.update(hitch_python=None, hand='dex3', walk_palms=[.10, .30, .95],
                 reach_lean_deg=[10, 20],      # a refused reach is retried with this torso lean (HITCH plans both together)
                 slower_when_carrying=True,    # walks with a hand closed at HITCH's slower timing
                 wrist_tolerance_m=.05, wrist_tolerance_deg=20.)   # wrist_feedback: the judge's wrist_arrival_m / _deg
+# a walk's swing apex, m, given to HITCH's walk skill (its own range 0.03-0.28; None = HITCH's default 0.045, and the
+# message is then exactly as before). Not a command: a task's fixed setting (experiment 6, DoubleDesk: an 8 cm bar on
+# the floor between the tables)
+SETTINGS['walk_swing_height_m'] = None
 
 
 def wrap_deg(angle):
@@ -342,6 +346,8 @@ class KinematicPlanner(Planner):
                    'hands': None, 'wrist_targets': wrists,
                    # carrying: HITCH's slower timing (k6heft 90005 lost the box in a 90 degree turn at the default one)
                    'slower': bool(self.settings['slower_when_carrying'] and 'walk' in request and np.any(self.hands >= .5))}
+        if self.settings.get('walk_swing_height_m') is not None and 'walk' in request:
+            message['swing_height_m'] = float(self.settings['walk_swing_height_m'])
         reply = self.connect().plan(message)
         if not reply.get('ok') and reply.get('code') == 'PLAN_REJECTED' or reply.get('ok') and not reply.get('passed'):
             # as HITCH's own session does: once more with its slower default timing (limits.SLOWER)
