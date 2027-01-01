@@ -256,6 +256,19 @@
    },
    "_about": "Write-a-program control, cell D (8 practice episodes, tool): the program Codex wrote (KVLA_EXP5_PROGRAMS/d/program.py) gives every command, full control as at step 0; limits of the model's entry."
   },
+  "program_d2": {
+   "kind": "ladder",
+   "file": "exp5_arms.py",
+   "arm": "program",
+   "cell": "d2",
+   "tool": true,
+   "limits_from": "codex_gpt",
+   "thresholds": "../experiment3/exp3_thresholds.json",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Cell D generated a second time (added after D's result; user 2026-12-11): same as program_d, only a fresh Codex session wrote and practised it (KVLA_EXP5_PROGRAMS/d2/program.py)."
+  },
   "vision_codex": {
    "kind": "ladder",
    "file": "exp5_arms.py",
