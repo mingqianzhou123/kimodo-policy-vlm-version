@@ -1,0 +1,21 @@
+{
+ "_about": "Third pilot batch, experiment 3: the scripted reference scripted_hitch_main2 (daad190, options unchanged, taken from experiment 3's harness at run time) reading a box pose with a fixed error. Built on experiment 3's harness (extends): tasks, budgets, limits, planner and every experiment-3 commander unchanged; only the commanders below are added. Kind 'ladder' is only the hook through which serve_oracle.py hands the loop to the commander (bind), so the wrapper can read the episode seed; nothing of experiment 4's ladder is used. Rules in experiment3/README.md and p3e3_offset.py.",
+ "extends": "../../pilot_experiments2/experiment3/exp3_harness.json",
+ "commanders": {
+  "p3e3_off0": {"kind": "ladder", "file": "p3e3_offset.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+                "box_offset_m": 0.0, "noise_seed": 20261211,
+                "_about": "Control: the wrapper with no offset; the reference sees the observation unchanged."},
+  "p3e3_off2": {"kind": "ladder", "file": "p3e3_offset.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+                "box_offset_m": 0.02, "noise_seed": 20261211,
+                "_about": "Box position read 2 cm off horizontally, direction drawn per episode, fixed for the episode."},
+  "p3e3_off5": {"kind": "ladder", "file": "p3e3_offset.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+                "box_offset_m": 0.05, "noise_seed": 20261211,
+                "_about": "Box position read 5 cm off; same per-episode direction as p3e3_off2."},
+  "p3e3_yaw5": {"kind": "ladder", "file": "p3e3_offset.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+                "box_yaw_deg": 5.0, "noise_seed": 20261211,
+                "_about": "Extra, only if time allows: box orientation read 5 degrees off about the vertical (sign per episode); position true."},
+  "p3e3_shelf2": {"kind": "ladder", "file": "p3e3_offset.py", "reference": "scripted_hitch_main2", "planner": {"name": "hitch"},
+                  "box_offset_m": 0.02, "shelf_offset_m": 0.02, "noise_seed": 20261211,
+                  "_about": "Extra, only if time allows: box 2 cm off as p3e3_off2 and the shelf (and its target layer) 2 cm off in their own per-episode direction."}
+ }
+}
