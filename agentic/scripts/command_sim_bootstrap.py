@@ -20,7 +20,12 @@ def install_all():
         original()
         install_command_hooks()
     # SitSofa and VisionNavi start the robot turned about the vertical; P&PBox at identity, as the grasp loop.
-    install(bridge, markers=False, audit=False, any_heading=task != 'pp_box')
+    # COMMAND_START_AT_STANCE (unset by default): P&PBox starts placed at a scripted commander's stance
+    # (arena/stance_start.py); the integrator is then re-anchored at the placed pose before settling.
+    before = None
+    if os.environ.get('COMMAND_START_AT_STANCE'):
+        from arena.stance_start import place_at_commander_stance as before
+    install(bridge, markers=False, audit=False, any_heading=task != 'pp_box' or before is not None, before=before)
 
 
 oracle_bridge.install_oracle_bridge = install_all
