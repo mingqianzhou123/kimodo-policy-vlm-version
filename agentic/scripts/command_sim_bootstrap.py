@@ -1,5 +1,6 @@
 """Command loop: the settled start without markers or audit, the task's contact reporting, and the
-loop's simulator hooks (``arena/command_loop.py``). COMMAND_TASK is pp_box, sit_sofa or vision_navi."""
+loop's simulator hooks (``arena/command_loop.py``). COMMAND_TASK is pp_box, sit_sofa, vision_navi or open_door
+(OpenDoor, experiment 8 of the third pilot batch: nothing extra is installed; the door is read in ``arena/door_state.py``)."""
 import os
 import runpy
 from pathlib import Path

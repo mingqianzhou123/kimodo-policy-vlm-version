@@ -1,0 +1,191 @@
+{
+ "_about": "Experiment 8 (third pilot batch): OpenDoor in the command loop, on the HEFT main line (HITCH planner, --tracker heft). Extends experiment 3's harness (budgets, limits, planner settings and its commanders unchanged); adds the task open_door and its scripted commanders. Read by agentic/scripts/serve_oracle.py --command-loop through exp3_run.py --config.",
+ "extends": "../../pilot_experiments2/experiment3/exp3_harness.json",
+ "tasks": {
+  "open_door": {
+   "task_text": "Open the door in front of you. It is a push door: the leaf turns about its hinge at leaf_link_pos and swings away from you once its latch is released, and the latch releases when the lever handle is pressed down by 20 degrees (handle_deg at -20 or below). The door counts as open once the latch is released and the leaf has turned at least 60 degrees (|leaf_deg| >= 60) while you are standing; the episode ends at that moment, so you do not need to walk through. You have about 36 seconds of robot time in all; commands take robot time, thinking does not.",
+   "_task_text": "Set 2026-12-11 for step 4 (the model cell), before any model episode: facts the reference was built on (push door, hinge, unlock angle, Arena's strict rule and 1800-step limit), no way of doing it. Until then it read 'Open the door in front of you and walk through the doorway.'; the scripted commanders never read it, so the reference's runs (dev and formal 30) are unaffected.",
+   "dev_seeds": [
+    94000,
+    94001,
+    94002,
+    94003,
+    94004,
+    94005,
+    94006,
+    94007,
+    94008,
+    94009
+   ],
+   "_dev_seeds": "Development layouts (Arena's own seeded reset of the door, test config open_door_sonic_test.yaml, object_reset_seed_source env_seed): the reference is tuned on these only. Checked not to be any official evaluation episode's group seed or episode seed (test_exp8.py).",
+   "check_seeds": [
+    94010,
+    94011,
+    94012,
+    94013,
+    94014,
+    94015,
+    94016,
+    94017,
+    94018,
+    94019
+   ],
+   "_check_seeds": "Development layouts not looked at while the reference is tuned: run once each after the rule is fixed, reported apart. Not the official evaluation episodes."
+  }
+ },
+ "commanders": {
+  "look_door": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "LookScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Step 2 check: scene record, a short walk, a turn there and back, the right hand closed and opened. Not a task attempt."
+  },
+  "probe_door": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "ProbeScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Step 2 check, development only: walk to the lever, right palm on it, press down, move the wrist forward through the doorway; answers which way the leaf swings and what holds it. Not a reference, not a task attempt."
+  },
+  "door_ref": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "_about": "Step 3 reference (no model): press the lever with the right palm until the latch reads unlocked, lift the hand, walk through the doorway near the hinge so the body pushes the leaf open. Tuned on dev_seeds only."
+  },
+  "door_ref_tuck": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.35,
+    "max_walks": 7,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    }
+   },
+   "_about": "door_ref with the fists tucked in front of the chest (hands closed, so the arms are held while walking) and shorter walks on a line 0.65 m from the hinge: the right fist pushes the leaf near its free edge. Development variant (dev seeds only)."
+  },
+  "door_ref_tuck2": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.7,
+    "max_walks": 4,
+    "forward_m": 0.38,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    }
+   },
+   "_about": "door_ref_tuck with the stance 4 cm closer to the lever (the hold after the press was refused as out of reach in r2), no separate lift (hands go from the lever to the chest) and 0.7 m walks (r2 succeeded at 35.6 s of 36). Development variant (dev seeds only)."
+  },
+  "door_ref_tuck3": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.7,
+    "max_walks": 4,
+    "forward_m": 0.38,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    },
+    "lift_first": true
+   },
+   "_about": "door_ref_tuck2 with the hand lifted off the lever before the chest pose, and a palm-down chest pose when the planner refuses the palm-forward one (dev seed 94002: the direct lever-to-chest move was refused, 61 deg rotation error vs 60 allowed). Development variant (dev seeds only)."
+  },
+  "door_ref_tuck4": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.7,
+    "max_walks": 4,
+    "forward_m": 0.38,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    },
+    "lift_first": true
+   },
+   "_about": "door_ref_tuck3 with more fallbacks: chest poses palm forward, palm down, and both 8 cm farther ahead and 3 cm wider; if none is reachable the hands stay open (arms at the sides); a refused walk opens the hands and does not count (dev seed 94003 with tuck3: both chest poses refused, the walks then refused). Development variant (dev seeds only)."
+  },
+  "door_ref_tuck5": {
+   "kind": "scripted",
+   "file": "exp8_scripted.py",
+   "name": "DoorScript",
+   "planner": {
+    "name": "hitch"
+   },
+   "options": {
+    "line_m": 0.65,
+    "walk_step_m": 0.7,
+    "max_walks": 4,
+    "forward_m": 0.38,
+    "tuck": {
+     "forward_m": 0.28,
+     "half_m": 0.15,
+     "z": 1.0
+    },
+    "lift_first": true,
+    "freeze_lever": true
+   },
+   "_about": "door_ref_tuck4 with the lever position frozen at its first reading: read afresh it moves with the opening leaf, and the lift-off and chest-pose steps then start from a hand still on the lever (dev 94003 and 94009: every chest pose and walk refused). Final development candidate."
+  },
+  "door_codex": {
+   "kind": "vlm",
+   "limits": {
+    "_about": "Narrower than the shared limits, to what the kinematic planner carries out (2026-11-28): HITCH refused a 2.0 m straight walk (its per-request walking range is 2.0 m of footstep path, wbc/skills/walking/trajectory.py MAX_PATH_M; v1heft, three layouts), so a walk stops at 1.9 m; HITCH's pelvis height goes up to 0.79 m. The scripted commanders keep the shared limits.",
+    "walk_max_m": 1.9,
+    "pelvis_height_m": [
+     0.4,
+     0.79
+    ]
+   },
+   "planner": {
+    "name": "hitch"
+   },
+   "backend": "codex",
+   "page": "../../pilot_experiments2/experiment3/vlm-config.md",
+   "max_tokens": 400,
+   "api": {
+    "model": "gpt-6.2-astra",
+    "reasoning_effort": "medium",
+    "timeout_s": 300
+   },
+   "_about": "Step 4, the model in full command: experiment 5's codex_gpt (gpt-6.2-astra through Codex CLI, reasoning medium, the frozen prompt page of c7dfe88, the same limits and planner) with nothing changed but the task: the observation is the one the reference gets (door, handle and latch from the simulator), the task sentence is open_door's task_text. Run with --done-tail-s 6. Rules in README 'step 4'."
+  }
+ }
+}

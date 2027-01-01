@@ -59,7 +59,7 @@ p.add_argument('--tracker-source',help='With --perception tracker: folder holdin
 p.add_argument('--tracker-checkpoint',help='With --perception tracker: CoTracker3 online weights')
 p.add_argument('--command-loop',help='Command loop configuration (JSON): a commander issues body commands one at a time (kimodo_vla/agent)')
 p.add_argument('--commander',help='With --command-loop: which commander of the configuration')
-p.add_argument('--command-task',choices=['pp_box','sit_sofa','vision_navi'],help='With --command-loop: the task')
+p.add_argument('--command-task',choices=['pp_box','sit_sofa','vision_navi','open_door'],help='With --command-loop: the task')
 p.add_argument('--condition',default='',help='With --command-loop: condition name, recorded only')
 p.add_argument('--done-tail-s',type=float,default=0.,help='With --command-loop: seconds the episode goes on after done (loop.py done_tail_s); 0: off')
 p.add_argument('--tracker',default='sonic',help='With --command-loop: the tracker under the planner (selects its avoid rules)')
