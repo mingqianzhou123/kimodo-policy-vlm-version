@@ -1,0 +1,14 @@
+{
+  "_about": "Experiment 3-11 (SIMPLE): experiment 3-10's configuration plus the replay command source. Budgets, limits, tasks and the planner section are 3-10's (extends). The two switches are not set here: they are the server's --contact-guard-n / --grip-hold and the bridge's same flags.",
+  "extends": "../experiment10/exp10_harness.json",
+  "commanders": {
+    "replay": {
+      "kind": "ladder",
+      "file": "exp11_replay.py",
+      "planner": {
+        "name": "hitch"
+      },
+      "_about": "Replays the body commands of the episode in $KVLA_REPLAY_FROM, in order, unchanged (exp11_replay.py); the planner section as the model cell's (vision_codex_simple: name hitch over the shared section). The bridge runs with --truth log --blank-capture."
+    }
+  }
+}
