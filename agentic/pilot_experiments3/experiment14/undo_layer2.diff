@@ -1,0 +1,363 @@
+--- d/versions/v8.py
++++ dno2/program.py
+@@ -21,6 +21,9 @@
+ retreat_goal = None
+ release_dirs = {}
+ rest_wrist_z = {}
++last_goal = None
++last_distance = None
++motion_extra = 0.0
+ 
+ 
+ def vec(a):
+@@ -64,25 +67,21 @@
+ 
+ 
+ def walk(p, goal, h, face_path=False, allow_turn=True):
+-    global previous_walk
+-    d = goal-p
+-    dist = norm(d)
+-    if dist < 0.001:
++    global last_goal, last_distance, motion_extra
++    delta = goal-p
++    distance = norm(delta)
++    if distance < 0.001:
+         return {"type": "done"}
+-    stalled = (previous_walk is not None
+-               and norm(goal-previous_walk[1]) < 0.07
+-               and norm(p-previous_walk[0]) < 0.04)
+-    if allow_turn and ((face_path and dist > 0.65) or (stalled and dist > 0.23)):
+-        cmd = turn(h, d, 22)
+-        if cmd:
+-            previous_walk = None
+-            return cmd
+-    previous_walk = (p.copy(), goal.copy())
++    if (last_goal is not None and norm(goal-last_goal) < 0.035
++            and distance > last_distance-0.018):
++        motion_extra = min(0.09, motion_extra+0.045)
++    else:
++        motion_extra = 0.0
++    last_goal, last_distance = goal.copy(), distance
++    delta = delta*(min(1.895, max(0.021, distance+motion_extra))/distance)
+     f = axis(h)
+-    limit = 1.65 if d @ f > 0.86*dist else 1.10
+-    d = d*(min(limit, max(0.022, dist+(0.045 if stalled else 0)))/dist)
+-    return {"type": "walk", "forward_m": float(d @ f),
+-            "left_m": float(d @ left(f))}
++    return {"type": "walk", "forward_m": float(delta @ f),
++            "left_m": float(delta @ left(f))}
+ 
+ 
+ def route(p, goal, h, obstacles, carrying=False):
+@@ -141,12 +140,13 @@
+     return vec(r["wrists"][s]["position"])
+ 
+ 
+-def grasp(g, depth):
++def grasp_pose(g, key, pressure=0.0):
+     hands = {}
+     for s in SIDES:
+-        a = g["contact"][s]
+-        hands[s] = {"position": (vec(a["position"])+depth*vec(a["palm"])).tolist(),
+-                    "palm": a["palm"], "fingers": a["fingers"]}
++        q = g[key][s]
++        inward = vec(g["approach"][s]["direction_in"])
++        hands[s] = {"position": (vec(q["position"])+pressure*inward).tolist(),
++                    "palm": q["palm"], "fingers": q["fingers"]}
+     return pose(hands)
+ 
+ 
+@@ -155,8 +155,7 @@
+     span = l-rr
+     width = norm(span)
+     inward = span/max(width, 0.001)
+-    force = 0.012 if grip_width is None else float(
+-        np.clip((width-grip_width)/2, 0.009, 0.029))
++    force = 0.012
+     force += extra
+     hands = {}
+     for s, pos in (("left", l+delta-force*inward),
+@@ -241,12 +240,13 @@
+         mid = (wrist(r, "left")+wrist(r, "right"))/2
+         if g or norm(mid-b) > 0.29:
+             if resting:
+-                phase = "open"
++                phase = "unload"
+                 repairs = 0
+             elif g and attempts < 3:
+                 attempts += 1
+                 phase, pick_out, grip_width = "pick", None, None
+                 repairs = 0
++                return hand("open")
+             else:
+                 return {"type": "done"}
+ 
+@@ -259,67 +259,48 @@
+     if phase in ("pick", "stage", "press", "test"):
+         if not g:
+             return {"type": "done"}
+-        on_table = (abs((b[:2]-tc) @ tu) < te[0]+0.06
+-                    and abs((b[:2]-tc) @ left(tu)) < te[1]+0.06
+-                    and abs(b[2]-half_z-obj["table"]["top_z"]) < 0.08)
+         if pick_out is None:
+             normals = (tu, -tu, left(tu), -left(tu))
+             radii = (te[0], te[0], te[1], te[1])
+-            if on_table:
+-                k = min(range(4), key=lambda i: radii[i]-(b[:2]-tc) @ normals[i]
+-                        + 0.45*norm(b[:2]+0.38*normals[i]-p))
+-                pick_out = normals[k]
+-            else:
+-                d = p-b[:2]
+-                pick_out = d/norm(d) if norm(d) > 0.06 else -axis(h)
+-        reach = g.get("planner_would_accept", {}).get("contact", {}).get(
+-            "accepted", True)
++            k = min(range(4), key=lambda i: radii[i]-(b[:2]-tc) @ normals[i]
++                    + 0.45*norm(b[:2]+0.38*normals[i]-p))
++            pick_out = normals[k]
++        checks = g.get("planner_would_accept", {})
++        reach = all(checks.get(k, {}).get("accepted", True)
++                    for k in ("approach", "contact"))
+         if phase == "pick":
+             out = pick_out
+-            rad = te[0] if abs(tu @ out) > 0.9 else te[1]
+-            gap = max(0.32, rad-(b[:2]-tc) @ out+0.13) if on_table else 0.31
+-            goal = b[:2]+out*gap
+-            if norm(goal-p) > 0.09:
+-                return route(p, goal, h, (table, shelf))
+-            cmd = turn(h, b[:2]-p, 9)
++            delta = b[:2]-p
++            if (norm(delta) > 0.54 or delta @ (-out) < 0.15
++                    or abs(delta @ left(out)) > 0.22):
++                return route(p, b[:2]+0.39*out, h, (table, shelf))
++            cmd = turn(h, delta, 15)
+             if cmd:
+                 return cmd
+-            desired = float(np.clip(b[2]-0.15, 0.4, 0.78))
+-            if abs(root[2]-desired) > 0.045:
+-                return height(desired)
+-            pitch = 45 if b[2] < 0.40 else 20
+-            if not reach and r.get("torso_pitch_deg", 0) < pitch-5:
+-                return {"type": "torso_pitch", "pitch_deg": pitch}
++            if not reach or refused:
++                desired = float(np.clip(b[2]-0.13, 0.4, 0.78))
++                if root[2] > desired+0.04:
++                    return height(desired)
++                goal = b[:2]+0.33*out
++                if norm(goal-p) > 0.045:
++                    return walk(p, goal, h)
++                if r.get("torso_pitch_deg", 0) < 14:
++                    return {"type": "torso_pitch", "pitch_deg": 20}
+             phase = "stage"
++            return grasp_pose(g, "approach")
+         if phase == "stage":
+-            if any(r["hands"][s] == "open" for s in SIDES):
+-                return hand("close")
+-            lift_z = b[2]
+-            presses = 0
++            if refused:
++                phase = "pick"
++                return height(b[2]-0.16)
+             phase = "press"
+-            return grasp(g, -0.045)
++            return hand("close")
+         if phase == "test" and refused:
+             # A refused last squeeze did not establish its commanded width.
+             phase = "press"
+-            presses = 2
+         if phase == "press":
+-            if refused:
+-                repairs += 1
+-                if repairs > 4:
+-                    return {"type": "done"}
+-                if r.get("torso_pitch_deg", 0) < 20:
+-                    return {"type": "torso_pitch", "pitch_deg": 25}
+-                return walk(p, p-0.065*pick_out, h, allow_turn=False)
+-            depth = min(0.056, 0.029+0.009*presses+0.003*attempts)
+-            presses += 1
+-            cmd = grasp(g, depth)
+-            targets = cmd["hands"]
+-            grip_width = norm(vec(targets["left"]["position"])
+-                              -vec(targets["right"]["position"]))
++            phase = "test"
+             lift_z = b[2]
+-            if presses >= 3:
+-                phase = "test"
+-            return cmd
++            return grasp_pose(g, "contact", min(0.045, 0.027+0.006*attempts))
+         if phase == "test":
+             phase = "verify"
+             return carry(r, vec([0, 0, 0.09]), 0.003)
+@@ -331,7 +312,7 @@
+                 return {"type": "done"}
+             if g:
+                 phase = "pick"
+-                return grasp(g, -0.05)
++                return hand("open")
+             return carry(r, vec([0, 0, 0.065]), 0.004)
+         phase = "clear_table"
+         repairs = 0
+@@ -340,22 +321,6 @@
+             pick_out = -axis(h)
+         escape_goal = p+0.38*pick_out
+         previous_walk = None
+-
+-    if phase in ("clear_table", "travel", "align"):
+-        if refused:
+-            # Walks and turns first reproduce the held wrist pose.
+-            carry_repairs += 1
+-            previous_walk = None
+-            if carry_repairs > 5:
+-                return {"type": "done"}
+-            if carry_repairs == 3 and root[2] < 0.755:
+-                return height(min(0.78, root[2]+0.055))
+-            min_dz = -0.035
+-            if phase == "clear_table":
+-                min_dz = max(0.0, obj["table"]["top_z"]+half_z+0.075-b[2])
+-            return compact_carry(r, carry_repairs, min_dz)
+-        if last_type in ("walk", "turn"):
+-            carry_repairs = 0
+ 
+     if phase == "clear_table":
+         if norm(p-escape_goal) > 0.095:
+@@ -387,16 +352,11 @@
+             return height(desired)
+ 
+     if phase == "level":
+-        offset = b[:2]-p
+-        forward = float(-offset @ out)
+-        if abs(dz) > 0.024 or forward > 0.35 or forward < 0.19:
+-            if refused:
+-                repairs += 1
+-                if repairs > 4:
+-                    return {"type": "done"}
+-            delta = np.r_[-0.285*out-offset, dz]
+-            limit = 0.22/(1+0.35*repairs)
+-            return carry(r, delta*min(1, limit/max(norm(delta), 0.001)))
++        if abs(dz) > 0.023:
++            if refused and dz > 0 and r.get("torso_pitch_deg", 0) < 14:
++                return {"type": "torso_pitch", "pitch_deg": 15}
++            offset = b[:2]-p
++            return carry(r, np.r_[-0.32*out-offset, np.clip(dz, -0.27, 0.27)])
+         # Record the loaded wrist heights before the box touches the shelf.
+         rest_wrist_z = {s: wrist(r, s)[2]+rest-b[2] for s in SIDES}
+         phase = "enter"
+@@ -416,35 +376,22 @@
+         repairs = 0
+ 
+     if phase == "insert":
+-        stalled = previous_depth is not None and inside < previous_depth+0.012
+-        if (inside >= desired_depth-0.014 or
+-                (supported and (resting or (stalled and insertions >= 2)))):
++        if inside >= desired_depth-0.014 or (supported and resting):
+             phase = "lower"
+             repairs = 0
+         else:
+-            if refused or (stalled and insertions >= 2):
+-                if entry_gap > 0.145:
+-                    entry_gap -= 0.045
++            if refused:
++                if entry_gap > 0.14:
++                    entry_gap -= 0.04
+                     phase = "enter"
+                     repairs = 0
+-                    return carry(r, np.r_[0.06*out, 0])
+-                repairs += 1
+-                if repairs == 1:
+-                    return {"type": "torso_pitch", "pitch_deg": 15}
+-                if repairs > 3:
+-                    if supported:
+-                        phase = "lower"
+-                        repairs = 0
+-                    else:
+-                        return {"type": "done"}
+-            if phase == "insert":
+-                previous_depth = inside
+-                insertions += 1
+-                lateral = float(np.clip((c-b[:2]) @ u, -0.035, 0.035))
+-                advance = float(np.clip(desired_depth+0.006-inside, 0.0,
+-                                        0.13 if not repairs else 0.052))
+-                target_z = {s: z+clearance for s, z in rest_wrist_z.items()}
+-                return carry(r, np.r_[lateral*u-advance*out, 0], target_z=target_z)
++                    return walk(p, front+entry_gap*out, h)
++                if r.get("torso_pitch_deg", 0) < 18:
++                    return {"type": "torso_pitch", "pitch_deg": 25}
++            lateral = float(np.clip((c-b[:2]) @ u, -0.035, 0.035))
++            advance = max(0.0, desired_depth+0.006-inside)
++            target_z = {s: z+clearance for s, z in rest_wrist_z.items()}
++            return carry(r, np.r_[lateral*u-advance*out, 0], target_z=target_z)
+ 
+     if phase == "lower":
+         if not resting and repairs < 3 and b[2] > rest+0.009:
+@@ -455,58 +402,19 @@
+         repairs = 0
+ 
+     if phase == "unload":
+-        directions = (place or {}).get("release_outward", {})
+-        release_dirs = {s: vec(directions.get(s, -vec(r["wrists"][s]["palm"])))
+-                        for s in SIDES}
+-        phase = "open"
+-        hands = {s: {"position": (wrist(r, s)+0.093*release_dirs[s]).tolist()}
+-                 for s in SIDES}
+-        return pose(hands, 1.6)
+-
+-    if phase == "open":
+-        if refused and release_dirs and repairs < 3:
+-            repairs += 1
+-            distance = 0.06/(1+0.45*repairs)
+-            hands = {s: {"position": (wrist(r, s)+distance*release_dirs[s]
+-                                      +np.r_[0.025*repairs*out, 0]).tolist()}
+-                     for s in SIDES}
+-            return pose(hands)
+         phase = "separate"
+         return hand("open")
+ 
+     if phase == "separate":
+         if any(r["hands"][s] != "open" for s in SIDES):
+             return hand("open")
++        phase = "finish"
+         directions = (place or {}).get("release_outward", {})
+-        hands = {}
+-        for s in SIDES:
+-            fallback = release_dirs.get(s, -vec(r["wrists"][s]["palm"]))
+-            d = vec(directions.get(s, fallback))
+-            q = wrist(r, s)+0.05*d+np.r_[0.035*out, 0]
+-            hands[s] = {"position": q.tolist()}
+-        phase = "retract"
+-        return pose(hands)
+-
+-    if phase == "retract":
+-        phase = "back"
+-        retreat_goal = p+0.38*out
+-        repairs = 0
+-        hands = {}
+-        for s in SIDES:
+-            q = wrist(r, s)+np.r_[0.15*out, 0]
+-            hands[s] = {"position": q.tolist()}
+-        return pose(hands)
+-
+-    if phase == "back":
+-        if norm(retreat_goal-p) < 0.085:
+-            phase = "finish"
+-        elif refused and repairs < 3:
+-            repairs += 1
+-            return neutral(r, halfway=(repairs == 2))
+-        elif refused:
+-            phase = "finish"
+-        else:
+-            return walk(p, retreat_goal, h, allow_turn=False)
++        if all(s in directions for s in SIDES):
++            hands = {s: {"position": (wrist(r, s)+0.075*vec(directions[s])
++                                      + np.r_[0.035*out, 0]).tolist()}
++                     for s in SIDES}
++            return pose(hands)
+ 
+     if phase == "finish" and not resting and g and attempts < 3:
+         if observation["budget"]["commands_left"] >= 10:
+@@ -519,6 +427,6 @@
+             lift_z = None
+             grip_width = None
+             phase = "pick"
+-            return hand("close")
++            return hand("open")
+ 
+     return {"type": "done"}

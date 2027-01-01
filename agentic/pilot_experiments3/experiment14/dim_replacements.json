@@ -1,0 +1,7 @@
+{
+ "_about": "Cell DIM: the robot-size sentences of cell B's prompt that are wrong on Arena, with the numbers measured on the model Arena's kinematic planner uses (p3e14_reach.py, 2026-12-14). The pelvis sentence (0.78 m) is left as it is: Arena's standing pelvis height is 0.778 m.",
+ "replacements": [
+  {"old": "0.2 m to either side of its centre line", "new": "0.1 m to either side of its centre line"},
+  {"old": "Each arm reaches about 0.55 m from its shoulder.", "new": "Each wrist reaches at most about 0.4 m from its shoulder."}
+ ]
+}

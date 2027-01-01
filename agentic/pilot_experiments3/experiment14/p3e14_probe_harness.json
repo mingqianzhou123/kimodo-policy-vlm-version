@@ -1,0 +1,246 @@
+{
+ "_about": "Batch 3, experiment 14, cell 1c: scripted probes of the body (p3e14_probe.py, README '探测来源格：怎么量'). Built on experiment 3's harness: tasks, limits, planner and the reference scripted_hitch_main2 unchanged. Budgets raised so that a probe episode is not ended by the command or refusal counts (the probe counts refusals itself). Development layouts only, never 90003-90010, never an evaluation episode.",
+ "extends": "../../pilot_experiments2/experiment3/exp3_harness.json",
+ "budgets": {
+  "max_commands": 400,
+  "max_commander_calls": 400,
+  "max_refused_in_row": 400
+ },
+ "commanders": {
+  "probe_press_150": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "press",
+   "half_width_m": 0.15,
+   "_about": "Fists commanded 0.150 m from the box's centre line at the squeeze and the lift: commanded press 0.5 cm."
+  },
+  "probe_press_140": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "press",
+   "half_width_m": 0.14,
+   "_about": "Fists commanded 0.140 m from the box's centre line at the squeeze and the lift: commanded press 1.5 cm."
+  },
+  "probe_press_130": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "press",
+   "half_width_m": 0.13,
+   "_about": "Fists commanded 0.130 m from the box's centre line at the squeeze and the lift: commanded press 2.5 cm."
+  },
+  "probe_press_120": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "press",
+   "half_width_m": 0.12,
+   "_about": "Fists commanded 0.120 m from the box's centre line at the squeeze and the lift: commanded press 3.5 cm."
+  },
+  "probe_press_105": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "press",
+   "half_width_m": 0.105,
+   "_about": "Fists commanded 0.105 m from the box's centre line at the squeeze and the lift: commanded press 5.0 cm."
+  },
+  "probe_carry_a": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "carry",
+   "cells": [
+    [
+     0.2,
+     0.24
+    ],
+    [
+     0.26,
+     0.24
+    ],
+    [
+     0.32,
+     0.24
+    ],
+    [
+     0.38,
+     0.24
+    ],
+    [
+     0.38,
+     0.12
+    ],
+    [
+     0.32,
+     0.12
+    ],
+    [
+     0.26,
+     0.12
+    ],
+    [
+     0.2,
+     0.12
+    ],
+    [
+     0.2,
+     0.0
+    ],
+    [
+     0.26,
+     0.0
+    ],
+    [
+     0.32,
+     0.0
+    ],
+    [
+     0.38,
+     0.0
+    ]
+   ],
+   "_about": "The same 12 cells ([forward of the pelvis, above the pelvis] of the wrists' midpoint, m) in another order."
+  },
+  "probe_carry_b": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "carry",
+   "cells": [
+    [
+     0.38,
+     0.0
+    ],
+    [
+     0.32,
+     0.0
+    ],
+    [
+     0.26,
+     0.0
+    ],
+    [
+     0.2,
+     0.0
+    ],
+    [
+     0.2,
+     0.12
+    ],
+    [
+     0.26,
+     0.12
+    ],
+    [
+     0.32,
+     0.12
+    ],
+    [
+     0.38,
+     0.12
+    ],
+    [
+     0.38,
+     0.24
+    ],
+    [
+     0.32,
+     0.24
+    ],
+    [
+     0.26,
+     0.24
+    ],
+    [
+     0.2,
+     0.24
+    ]
+   ],
+   "_about": "The same 12 cells ([forward of the pelvis, above the pelvis] of the wrists' midpoint, m) in another order."
+  },
+  "probe_carry_c": {
+   "kind": "ladder",
+   "file": "p3e14_probe.py",
+   "reference": "scripted_hitch_main2",
+   "planner": {
+    "name": "hitch"
+   },
+   "mode": "carry",
+   "cells": [
+    [
+     0.38,
+     0.12
+    ],
+    [
+     0.32,
+     0.12
+    ],
+    [
+     0.26,
+     0.12
+    ],
+    [
+     0.2,
+     0.12
+    ],
+    [
+     0.2,
+     0.24
+    ],
+    [
+     0.26,
+     0.24
+    ],
+    [
+     0.32,
+     0.24
+    ],
+    [
+     0.38,
+     0.24
+    ],
+    [
+     0.38,
+     0.0
+    ],
+    [
+     0.32,
+     0.0
+    ],
+    [
+     0.26,
+     0.0
+    ],
+    [
+     0.2,
+     0.0
+    ]
+   ],
+   "_about": "The same 12 cells ([forward of the pelvis, above the pelvis] of the wrists' midpoint, m) in another order."
+  }
+ }
+}
