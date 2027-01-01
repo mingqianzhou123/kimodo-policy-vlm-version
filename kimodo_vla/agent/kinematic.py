@@ -27,6 +27,12 @@ beyond the target (at most ``wrist_feedback_max_m`` from it), for ``wrist_feedba
 times, as walks are walked off again. The command's target stays the commanded one. With a hand closed the wrist
 targets press on what the hands hold (the grip's squeeze), so the error is contact, not arrival: no correction.
 
+``grip_hold`` (off by default; experiment 3-11, ``contact_guard.py``): while both hands are closed and both touch the
+same object (the simulator's ``hand_contact``), a close command ends with both wrists pressed inward by
+``grip_hold_inward_m`` each (planned for ``grip_hold_s``), and every hand_pose is carried out as one translation of
+both pressed wrists, orientations kept. Each squeeze and translation goes to ``grip-hold.jsonl`` in the run's loop
+folder.
+
 A plan HITCH refuses or whose checks fail raises ``ValueError``: the loop logs the command as refused by the planner
 and asks the commander again. ``KimodoPlanner`` is unchanged; the planner is chosen by name (``make_planner``).
 """
@@ -42,6 +48,7 @@ import numpy as np
 from kimodo_vla.core.types import G1_JOINT_NAMES
 from kimodo_vla.oracle.geometry import SIDES, rotation_wxyz
 from .commands import wrist_rotation
+from .contact_guard import GRIP_INWARD_M, held_object, pressed, translate_both
 from .planner import SETTINGS as KIMODO_SETTINGS, Planner, hold_rows
 from .state import body_state, yaw_deg
 
@@ -70,7 +77,8 @@ SETTINGS['wrist_settle_s'] = KIMODO_SETTINGS['hand_settle_s']
 SETTINGS.update(hitch_python=None, hand='dex3', walk_palms=[.10, .30, .95],
                 reach_lean_deg=[10, 20],      # a refused reach is retried with this torso lean (HITCH plans both together)
                 slower_when_carrying=True,    # walks with a hand closed at HITCH's slower timing
-                wrist_tolerance_m=.05, wrist_tolerance_deg=20.)   # wrist_feedback: the judge's wrist_arrival_m / _deg
+                wrist_tolerance_m=.05, wrist_tolerance_deg=20.,   # wrist_feedback: the judge's wrist_arrival_m / _deg
+                grip_hold=False, grip_hold_inward_m=GRIP_INWARD_M, grip_hold_s=1.)   # experiment 3-11, off by default
 
 
 def wrap_deg(angle):
@@ -141,6 +149,7 @@ class KinematicPlanner(Planner):
         self.torso = (0, 0)
         self.queue = None
         self.log = []
+        self.squeeze_pending = False
 
     def connect(self):
         if self.client is None:
@@ -157,6 +166,7 @@ class KinematicPlanner(Planner):
         now = body_state(obs, self.fk)
         self.move, self.corrections, self.last_off = None, 0, None
         self.reach = None
+        self.squeeze_pending = False
         target, plan = {}, {}
         if kind in ('walk', 'turn'):
             yaw = np.radians(now['yaw_deg'])
@@ -186,6 +196,15 @@ class KinematicPlanner(Planner):
                             else np.asarray(now['wrists'][side]['rotation']))
                 goals[side] = {'position': np.asarray(t['position'], float).tolist(), 'rotation': np.asarray(rotation).tolist()}
                 wrists[side] = {**goals[side], 'duration_s': float(command['duration_s'])}
+            grip = None
+            if self.settings['grip_hold']:
+                held = held_object(context.get('hand_contact'), self.hands >= .5)
+                if held is not None:
+                    goals, grip = translate_both(goals, obs['wrist_pos'], obs['wrist_rot'], self.settings['grip_hold_inward_m'])
+                    grip = {'event': 'translate', 'command': context.get('index'), 'time': obs['time'], 'object': held,
+                            'asked': {s: g['position'] for s, g in wrists.items()}, **grip}
+                    wrists = {side: {**g, 'duration_s': float(command['duration_s'])} for side, g in goals.items()}
+                    self.grip_log(grip)
             target = {'wrists': goals}
             if self.settings['wrist_feedback'] and not np.any(self.hands >= .5):
                 self.reach = {'goals': goals, 'aims': {side: np.asarray(g['position'], float) for side, g in goals.items()},
@@ -215,6 +234,8 @@ class KinematicPlanner(Planner):
                         continue
                 if plan is None:
                     raise refused
+            if grip is not None:
+                plan = {**plan, 'grip_hold': {k: grip[k] for k in ('object', 'rewritten', 'reasons', 'shift_m')}}
         elif kind == 'hand':
             for i, side in enumerate(SIDES):
                 if side in command:
@@ -222,6 +243,8 @@ class KinematicPlanner(Planner):
             count = int(round(self.settings['hand_toggle_s']*50))
             self.queue = hold_rows(obs, heading, count, self.hands)
             target = {'hands_closed': [bool(h) for h in self.hands]}
+            self.squeeze_pending = bool(self.settings['grip_hold'] and any(command.get(s) == 'close' for s in SIDES))
+            self.squeeze_index = context.get('index')
         else:
             raise ValueError(f'The planner does not execute {kind!r}')
         return {'target': target, 'plan': plan, 'hands_closed': [bool(h) for h in self.hands]}
@@ -231,6 +254,11 @@ class KinematicPlanner(Planner):
         if self.queue is not None and len(self.queue):
             rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
             return rows
+        if self.squeeze_pending:
+            self.squeeze_pending = False
+            rows = self.squeeze(obs, request['observation'].get('hand_contact'))
+            if rows is not None:
+                return rows
         if self.reach is not None and self.corrections < self.settings['move_corrections']:
             rows = self.correct_wrists(obs)
             if rows is not None:
@@ -299,6 +327,33 @@ class KinematicPlanner(Planner):
             self.reach = None
             return None
         self.reach['settled'] = False      # settle again before the next measurement
+        rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
+        return rows
+
+    def grip_log(self, record):
+        self.run.mkdir(parents=True, exist_ok=True)
+        with (self.run/'grip-hold.jsonl').open('a') as f:
+            f.write(json.dumps(record)+'\n')
+
+    def squeeze(self, obs, hand_contact):
+        """grip_hold, at the end of a close command: both wrists pressed inward if both hands hold one object."""
+        held = held_object(hand_contact, self.hands >= .5)
+        record = {'event': 'squeeze', 'command': getattr(self, 'squeeze_index', None), 'time': obs['time'], 'object': held,
+                  'hand_contact': hand_contact}
+        if held is None:
+            self.grip_log({**record, 'applied': False})
+            return None
+        amount = self.settings['grip_hold_inward_m']
+        goals = pressed(obs['wrist_pos'], amount)
+        wrists = {side: {'position': goals[side].tolist(), 'rotation': np.asarray(obs['wrist_rot'][i], float).tolist(),
+                         'duration_s': float(self.settings['grip_hold_s'])} for i, side in enumerate(SIDES)}
+        try:
+            plan = self.plan_request(obs, {}, wrists)
+        except ValueError as refused:
+            self.grip_log({**record, 'applied': False, 'refused': str(refused)[:300]})
+            return None
+        self.grip_log({**record, 'applied': True, 'inward_m': amount, 'targets': {s: w['position'] for s, w in wrists.items()},
+                       'frames': plan['frames']})
         rows, self.queue = self.queue[:CHUNK], self.queue[CHUNK:]
         return rows
 

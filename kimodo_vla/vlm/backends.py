@@ -201,6 +201,23 @@ class LocalOpenAIBackend(OpenAIBackend):
                 {'model': self.config['model'], 'messages': [{'role': 'user', 'content': content}], **self.config.get('request', {})})
 
 
+def model_names(event):
+    """Every value under a key naming a model ('model', 'model_slug', ...) anywhere in a Codex CLI JSON event."""
+    found = set()
+    stack = [event]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, dict):
+            for key, value in item.items():
+                if isinstance(value, str) and key.lower() in ('model', 'model_slug', 'model_name', 'model_id'):
+                    found.add(value)
+                elif isinstance(value, (dict, list)):
+                    stack.append(value)
+        elif isinstance(item, list):
+            stack.extend(item)
+    return found
+
+
 class CodexCliBackend:
     """A model reached through the official Codex CLI (``codex exec``) signed in with the user's ChatGPT subscription,
     not the paid API (experiment 5, 2026-12-09). One process per call:
@@ -278,12 +295,15 @@ class CodexCliBackend:
             text = reply.read_text().strip() if reply.exists() else ''
         latency = time.perf_counter()-start
         usage, items, errors, message, reasoning, notices, turn = {}, [], [], None, 0, [], False
+        reported, kinds = set(), []
         for line in stdout.splitlines():
             try:
                 event = json.loads(line)
             except ValueError:
                 continue
             kind = event.get('type', '')
+            kinds.append(kind)
+            reported.update(model_names(event))
             if kind == 'turn.started':
                 turn = True
             if kind == 'turn.completed':
@@ -311,7 +331,10 @@ class CodexCliBackend:
                   'cached_input_tokens': usage.get('cached_input_tokens'), 'model_version': self.config['model'],
                   'request': {'reasoning_effort': self.config.get('reasoning_effort', 'medium'), 'via': 'codex exec'},
                   'codex_version': self.codex_version(), 'non_message_items': items, 'reasoning_items': reasoning, 'cli_notices': notices,
-                  'transport_retries': 0, 'transport_failures': [], 'infra_failure': failed, 'cost_usd': None}
+                  'transport_retries': 0, 'transport_failures': [], 'infra_failure': failed, 'cost_usd': None,
+                  # experiment 3-11: what the CLI itself reports, to check the model actually used (model_version above
+                  # is the one requested)
+                  'reported_models': sorted(reported), 'event_types': sorted(set(kinds))}
         if failed:
             record['error_summary'] = ('timeout' if timed_out else f'exit {code}') + ': ' + ' | '.join(errors or [stderr.strip()[-300:]])
             record['codex_failure'] = True

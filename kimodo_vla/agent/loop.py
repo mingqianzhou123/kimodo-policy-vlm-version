@@ -19,6 +19,13 @@ no command or call budget, and a record with ``not_executed`` (a valid command w
 away from the model) is logged and fed back like a planner refusal, without running. A commander with ``bind``
 is given the loop once.
 
+Experiment 3-11's switches (``config['switches']``, off by default: ``contact_guard_n``, ``grip_hold``; see
+``contact_guard.py``): with any of them on, every reply's ``command_loop.active`` names the running command (index,
+type, wrist targets) for the simulator's stop-on-contact, ``/reset`` answers with the switches (the simulator checks
+them against its own), and the simulator's ``hand_contact`` (each hand's contact force and the objects it touches) is
+passed to the planner (the context's ``hand_contact``; the planner's grip hold reads it). Nothing of it goes into the
+commander's observation. With both off nothing differs from before.
+
 ``done_tail_s`` (a budget, off by default; experiment 5's runner option ``--done-tail-s``): after the commander says
 ``done`` the episode goes on this many simulated seconds with the body held and nobody asked, then ends, so that the
 state some seconds after a last release is in the log. The time of ``done`` is in ``loop/done.json`` and the summary.
@@ -64,6 +71,7 @@ class CommandLoopPolicy:
         self.run = Path(run)
         self.log = EpisodeLog(self.run/'loop')
         self.budgets = {**BUDGETS, **config.get('budgets', {})}
+        self.switches = {k: v for k, v in (config.get('switches') or {}).items() if v}
         self.task_text = task_text
         if planner is None:
             # The planner is a named choice (planner.name): 'kimodo' (default) or 'hitch' (kinematic.py).
@@ -91,7 +99,8 @@ class CommandLoopPolicy:
         self.recent = []
         self.capture_asked = False
         self.done_at = self.tail_until = None
-        return {'status': 'ok'}
+        self.hand_contact = None
+        return {'status': 'ok', 'switches': self.switches} if self.switches else {'status': 'ok'}
 
     # ---- helpers ------------------------------------------------------------------------
     def begin(self, first, truth):
@@ -116,9 +125,13 @@ class CommandLoopPolicy:
     def respond(self, obs, rows, capture=False):
         rows = np.asarray(rows, dtype=float)
         self.log.sent(obs['time'], self.active['index'] if self.active else None, rows)
-        return {'action_chunk': rows.tolist(), 'oracle_target': self.target_info(obs),
-                'command_loop': {'capture': bool(capture), 'end': bool(self.ended),
-                                 'command': self.active['index'] if self.active else None}}
+        loop = {'capture': bool(capture), 'end': bool(self.ended), 'command': self.active['index'] if self.active else None}
+        if self.switches:
+            a = self.active
+            loop['active'] = None if a is None else {
+                'index': a['index'], 'type': a['command']['type'],
+                'wrist_targets': {s: t['position'] for s, t in (a['target'].get('wrists') or {}).items()}}
+        return {'action_chunk': rows.tolist(), 'oracle_target': self.target_info(obs), 'command_loop': loop}
 
     def observation(self, obs, truth):
         state = body_state(obs, self.fk)
@@ -169,6 +182,8 @@ class CommandLoopPolicy:
         context = {'history': self.history, 'hands': self.hands, 'heading': self.heading,
                    'folder': self.run/'loop'/f'cmd-{index:03d}', 'seed': self.seed*1000+index, 'new_samples': len(samples),
                    'index': index}
+        if self.hand_contact is not None:
+            context['hand_contact'] = self.hand_contact
         states = end_states(obs, self.fk)
         try:
             if not_executed:
@@ -240,6 +255,7 @@ class CommandLoopPolicy:
             raise ValueError('Measured history is required')
         truth = request['observation'].get('scene_truth')
         vision = request['observation'].get('vision')
+        self.hand_contact = request['observation'].get('hand_contact')
         if self.heading is None:
             self.begin(samples[0], truth)
         if self.history and samples[0]['time'] <= self.history[-1]['time']:
